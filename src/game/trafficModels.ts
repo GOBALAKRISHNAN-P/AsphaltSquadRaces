@@ -54,10 +54,15 @@ function addAlloyWheel(
   wg.position.set(x, y, z);
 
   // Dark matte rubber tire with chamfered sidewall ring
-  const tire = new THREE.Mesh(new THREE.CylinderGeometry(r, r, width, 18), tireMat);
+  const tire = new THREE.Mesh(new THREE.CylinderGeometry(r, r, width, 20), tireMat);
   tire.rotation.z = Math.PI / 2;
   tire.castShadow = true;
   wg.add(tire);
+
+  // Subtle recessed dark inner wheel drum + brake caliper accent
+  const caliper = new THREE.Mesh(new THREE.BoxGeometry(width * 0.45, r * 0.28, r * 0.18), hazardRedMat);
+  caliper.position.set(x > 0 ? width * 0.14 : -width * 0.14, r * 0.14, -r * 0.26);
+  wg.add(caliper);
 
   // Recessed metallic alloy rim barrel
   const rim = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.62, r * 0.62, width + 0.02, 16), rimMat);
@@ -69,7 +74,7 @@ function addAlloyWheel(
   hub.rotation.z = Math.PI / 2;
   wg.add(hub);
   for (let s = 0; s < 5; s++) {
-    const spoke = new THREE.Mesh(new THREE.BoxGeometry(width + 0.04, r * 0.56, r * 0.11), rimMat);
+    const spoke = new THREE.Mesh(new THREE.BoxGeometry(width + 0.04, r * 0.56, r * 0.10), rimMat);
     spoke.rotation.x = (s * Math.PI * 2) / 5;
     wg.add(spoke);
   }
@@ -105,18 +110,20 @@ export function createMultiPartTrafficVehicle(
     halfWidth = 0.94;
     halfLength = 2.28;
 
-    // Sculpted extruded sedan side profile (sloped hood, angled windshields, tapered rear trunk!)
+    // Sculpted extruded sedan side profile (smooth aerodynamic fastback!)
     const shape = new THREE.Shape();
-    shape.moveTo(-2.22, 0.30);
-    shape.lineTo(-2.22, 0.62); // Front bumper face
-    shape.lineTo(-1.98, 0.78); // Front nose drop
-    shape.lineTo(-0.88, 0.92); // Sloped aerodynamic hood
-    shape.lineTo(-0.28, 1.38); // Angled front windshield
-    shape.lineTo(0.86, 1.38);  // Sculpted roof line
-    shape.lineTo(1.52, 0.96);  // Angled fastback rear windshield
-    shape.lineTo(2.14, 0.90);  // Rear trunk deck
-    shape.lineTo(2.24, 0.68);  // Rear face
-    shape.lineTo(2.20, 0.30);  // Rear diffuser
+    shape.moveTo(-2.24, 0.29);
+    shape.lineTo(-2.26, 0.54); // Lower front splitter lip
+    shape.lineTo(-2.14, 0.72); // Front nose curve
+    shape.lineTo(-1.82, 0.82); // Front fender crest
+    shape.lineTo(-0.88, 0.94); // Sloped aerodynamic hood
+    shape.lineTo(-0.24, 1.38); // Angled front windshield
+    shape.lineTo(0.32, 1.41);  // Crowned roof peak
+    shape.lineTo(0.88, 1.37);  // Swept roofline
+    shape.lineTo(1.56, 0.97);  // Angled fastback rear glass
+    shape.lineTo(2.14, 0.92);  // Rear trunk deck
+    shape.lineTo(2.26, 0.68);  // Rear bumper curve
+    shape.lineTo(2.20, 0.29);  // Rear diffuser
     shape.closePath();
 
     const bodyGeo = new THREE.ExtrudeGeometry(shape, {
@@ -124,7 +131,7 @@ export function createMultiPartTrafficVehicle(
       bevelEnabled: true,
       bevelThickness: 0.06,
       bevelSize: 0.05,
-      bevelSegments: 2,
+      bevelSegments: 3,
     });
     bodyGeo.translate(0, 0, -0.89);
     // Extrude is in XY with depth along Z -> rotate +Y 90° so nose faces -Z
@@ -134,17 +141,30 @@ export function createMultiPartTrafficVehicle(
     bodyMesh.receiveShadow = true;
     group.add(bodyMesh);
 
-    // Subtle sport lip spoiler on rear trunk
-    const spoiler = new THREE.Mesh(new THREE.BoxGeometry(1.56, 0.07, 0.24), assets.bumperMat);
-    spoiler.position.set(0, 0.98, 2.08);
-    spoiler.rotation.x = 0.14;
-    group.add(spoiler);
+    // Raised aerodynamic rear wing spoiler on twin struts
+    const spoilerBlade = new THREE.Mesh(new THREE.BoxGeometry(1.64, 0.05, 0.26), assets.bumperMat);
+    spoilerBlade.position.set(0, 1.09, 2.09);
+    spoilerBlade.rotation.x = 0.14;
+    group.add(spoilerBlade);
+    [-0.56, 0.56].forEach((sx) => {
+      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.15, 0.16), assets.bumperMat);
+      strut.position.set(sx, 1.00, 2.08);
+      group.add(strut);
+    });
 
-    // Sculpted lower wheel arch flares + side skirts
+    // Sculpted lower wheel arch flares, side skirts & door handles
     [-0.93, 0.93].forEach((sx) => {
-      const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.16, 2.15), assets.bumperMat);
-      skirt.position.set(sx, 0.33, 0.0);
+      const skirt = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.15, 2.18), assets.bumperMat);
+      skirt.position.set(sx, 0.32, 0.0);
       group.add(skirt);
+      const bPillar = new THREE.Mesh(new THREE.BoxGeometry(0.04, 0.38, 0.10), assets.bumperMat);
+      bPillar.position.set(sx * 0.97, 1.17, 0.26);
+      group.add(bPillar);
+      [-0.12, 0.68].forEach((hz) => {
+        const handle = new THREE.Mesh(new THREE.BoxGeometry(0.05, 0.04, 0.18), chromeMat);
+        handle.position.set(sx * 0.99, 0.84, hz);
+        group.add(handle);
+      });
       [-1.34, 1.36].forEach((az) => {
         const arch = new THREE.Mesh(new THREE.TorusGeometry(0.39, 0.055, 8, 16, Math.PI), assets.bumperMat);
         arch.rotation.y = Math.PI / 2;
@@ -173,27 +193,34 @@ export function createMultiPartTrafficVehicle(
       group.add(sideWin);
     });
 
-    // Front radiator grille, bumper & twin LED headlights
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.22, 0.08), grilleMat);
-    grille.position.set(0, 0.56, -2.27);
-    const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(1.88, 0.16, 0.18), assets.bumperMat);
-    frontBumper.position.set(0, 0.36, -2.24);
-    const rearBumper = new THREE.Mesh(new THREE.BoxGeometry(1.90, 0.18, 0.18), assets.bumperMat);
-    rearBumper.position.set(0, 0.36, 2.24);
+    // Front radiator grille with chrome surround, fog intakes, bumper & dual exhaust tips
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.23, 0.08), grilleMat);
+    grille.position.set(0, 0.54, -2.29);
+    const grilleTrim = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.04, 0.09), chromeMat);
+    grilleTrim.position.set(0, 0.65, -2.29);
+    const frontBumper = new THREE.Mesh(new THREE.BoxGeometry(1.90, 0.16, 0.18), assets.bumperMat);
+    frontBumper.position.set(0, 0.35, -2.26);
+    const rearBumper = new THREE.Mesh(new THREE.BoxGeometry(1.92, 0.18, 0.18), assets.bumperMat);
+    rearBumper.position.set(0, 0.35, 2.26);
     const rearPlate = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.14, 0.04), plateMat);
-    rearPlate.position.set(0, 0.62, 2.27);
-    group.add(grille, frontBumper, rearBumper, rearPlate);
+    rearPlate.position.set(0, 0.62, 2.28);
+    group.add(grille, grilleTrim, frontBumper, rearBumper, rearPlate);
 
-    // Wide modern LED tail light bar + twin front LED headlights
-    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(1.58, 0.07, 0.05), assets.tailMat);
-    tailBar.position.set(0, 0.80, 2.25);
+    // Wide modern LED tail light bar + twin swept front LED headlights + dual chrome exhausts
+    const tailBar = new THREE.Mesh(new THREE.BoxGeometry(1.60, 0.07, 0.05), assets.tailMat);
+    tailBar.position.set(0, 0.80, 2.27);
     group.add(tailBar);
     [-0.64, 0.64].forEach((lx) => {
-      const head = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.12, 0.06), assets.headMat);
-      head.position.set(lx, 0.72, -2.25);
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.10, 0.06), assets.headMat);
+      head.position.set(lx, 0.72, -2.27);
+      const intake = new THREE.Mesh(new THREE.BoxGeometry(0.28, 0.12, 0.06), grilleMat);
+      intake.position.set(lx * 1.1, 0.44, -2.27);
       const tailPod = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.14, 0.06), assets.tailMat);
-      tailPod.position.set(lx, 0.80, 2.26);
-      group.add(head, tailPod);
+      tailPod.position.set(lx, 0.80, 2.28);
+      const exhaust = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 0.16, 10), chromeMat);
+      exhaust.rotation.x = Math.PI / 2;
+      exhaust.position.set(lx * 0.86, 0.33, 2.31);
+      group.add(head, intake, tailPod, exhaust);
     });
 
     // Side-view mirrors
@@ -238,16 +265,22 @@ export function createMultiPartTrafficVehicle(
     bodyMesh.receiveShadow = true;
     group.add(bodyMesh);
 
-    // Roof rails + dark protective wheel arches
+    // Roof rails, shark-fin antenna & dark protective wheel arches
     [-0.74, 0.74].forEach((rx) => {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.07, 1.85), assets.bumperMat);
+      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.07, 1.85), chromeMat);
       rail.position.set(rx, 1.80, 0.70);
       group.add(rail);
     });
+    const sharkFin = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.16, 4), bodyMat);
+    sharkFin.position.set(0, 1.82, 1.48);
+    sharkFin.rotation.x = -0.35;
+    group.add(sharkFin);
     [-0.99, 0.99].forEach((sx) => {
       const cladding = new THREE.Mesh(new THREE.BoxGeometry(0.10, 0.20, 2.3), assets.bumperMat);
       cladding.position.set(sx, 0.42, 0.02);
-      group.add(cladding);
+      const beltTrim = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.035, 2.02), chromeMat);
+      beltTrim.position.set(sx * 0.98, 1.16, 0.68);
+      group.add(cladding, beltTrim);
       [-1.42, 1.44].forEach((az) => {
         const arch = new THREE.Mesh(new THREE.TorusGeometry(0.45, 0.065, 8, 16, Math.PI), assets.bumperMat);
         arch.rotation.y = Math.PI / 2;
@@ -328,12 +361,27 @@ export function createMultiPartTrafficVehicle(
     cabGlass.rotation.x = -0.14;
     group.add(cabInt, cabGlass);
 
-    // Heavy front bumper, black radiator grille, LED headlights, rooftop amber marker lights
+    // Heavy front bumper, chrome horizontal-slatted grille, LED headlights, sun visor & amber marker lights
     const frontBump = new THREE.Mesh(new THREE.BoxGeometry(2.34, 0.36, 0.24), assets.bumperMat);
     frontBump.position.set(0, 0.62, -3.78);
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.48, 0.78, 0.08), grilleMat);
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(1.50, 0.80, 0.08), grilleMat);
     grille.position.set(0, 1.24, -3.74);
     group.add(frontBump, grille);
+    [1.02, 1.18, 1.34, 1.50].forEach((gy) => {
+      const slat = new THREE.Mesh(new THREE.BoxGeometry(1.42, 0.04, 0.10), chromeMat);
+      slat.position.set(0, gy, -3.75);
+      group.add(slat);
+    });
+    const sunVisor = new THREE.Mesh(new THREE.BoxGeometry(2.22, 0.12, 0.24), assets.bumperMat);
+    sunVisor.position.set(0, 2.54, -3.72);
+    sunVisor.rotation.x = 0.25;
+    group.add(sunVisor);
+    [-1.14, 1.14].forEach((sx) => {
+      const cabSideWin = new THREE.Mesh(new THREE.PlaneGeometry(1.12, 0.72), assets.glassMat);
+      cabSideWin.position.set(sx, 2.08, -2.96);
+      cabSideWin.rotation.y = sx > 0 ? Math.PI / 2 : -Math.PI / 2;
+      group.add(cabSideWin);
+    });
     [-0.78, 0.78].forEach((lx) => {
       const head = new THREE.Mesh(new THREE.BoxGeometry(0.38, 0.20, 0.08), assets.headMat);
       head.position.set(lx, 0.86, -3.78);
@@ -363,7 +411,7 @@ export function createMultiPartTrafficVehicle(
     trailer.receiveShadow = true;
     group.add(trailer);
 
-    // Vertical corrugated structural ribs along both sides of trailer
+    // Vertical corrugated structural ribs along both sides + rear cargo door seam & locking bars
     for (let rz = -1.2; rz <= 3.6; rz += 0.6) {
       [-1.215, 1.215].forEach((rx) => {
         const rib = new THREE.Mesh(new THREE.BoxGeometry(0.04, 2.58, 0.09), ribMat);
@@ -371,6 +419,14 @@ export function createMultiPartTrafficVehicle(
         group.add(rib);
       });
     }
+    const doorSeam = new THREE.Mesh(new THREE.BoxGeometry(0.04, 2.66, 0.04), assets.bumperMat);
+    doorSeam.position.set(0, 2.28, 3.85);
+    group.add(doorSeam);
+    [-0.38, 0.38].forEach((lx) => {
+      const lockBar = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 2.56, 8), chromeMat);
+      lockBar.position.set(lx, 2.28, 3.86);
+      group.add(lockBar);
+    });
 
     // Side underrun safety bars between front & rear axles
     [-1.12, 1.12].forEach((sx) => {
@@ -469,22 +525,57 @@ export function createMultiPartTrafficVehicle(
   };
 }
 
+export interface LoadedTrafficModel {
+  template: THREE.Group;
+  lengthZ: number;
+  widthX: number;
+  halfLength: number;
+  halfWidth: number;
+}
+
 /**
  * Optionally probes /models/car.glb and /models/truck.glb via HEAD so if the user drops
  * custom GLB vehicles into public/models/, they auto-load & normalize with ZERO 404 console errors when absent.
+ * - Wraps normalized GLB in an inner container rotated by `rotateY` (e.g. Math.PI for car.glb)
+ * - Disables castShadow & receiveShadow on all high-poly meshes for smooth 60 FPS
+ * - Returns real scaled Box3 lengthZ & widthX for strict collision & spacing math
  */
-export function tryLoadOptionalTrafficModel(url: string, targetLen: number): Promise<THREE.Group | null> {
+export function tryLoadOptionalTrafficModel(
+  url: string,
+  targetLen: number,
+  rotateY = 0
+): Promise<LoadedTrafficModel | null> {
   return fetch(url, { method: 'HEAD' })
     .then((res) => {
       if (!res.ok) return null;
-      return new Promise<THREE.Group | null>((resolve) => {
+      return new Promise<LoadedTrafficModel | null>((resolve) => {
         new GLTFLoader().load(
           url,
           (gltf: GLTF) => {
             try {
               const raw = gltf.scene;
               const wrap = new THREE.Group();
+              const orientGroup = new THREE.Group();
               const norm = new THREE.Group();
+
+              // Disable expensive real-time shadows on all high-poly traffic GLB meshes
+              raw.traverse((obj) => {
+                if ((obj as THREE.Mesh).isMesh) {
+                  const m = obj as THREE.Mesh;
+                  m.castShadow = false;
+                  m.receiveShadow = false;
+                  const mat = m.material as THREE.MeshStandardMaterial | THREE.MeshStandardMaterial[];
+                  const fixMat = (one: THREE.MeshStandardMaterial) => {
+                    if (!one) return;
+                    if (one.map) one.map.colorSpace = THREE.SRGBColorSpace;
+                    if (one.emissiveMap) one.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+                    if (typeof one.envMapIntensity === 'number') one.envMapIntensity = 0.72;
+                  };
+                  if (Array.isArray(mat)) mat.forEach(fixMat);
+                  else fixMat(mat);
+                }
+              });
+
               norm.add(raw);
               norm.updateMatrixWorld(true);
               const box = new THREE.Box3().setFromObject(norm);
@@ -494,12 +585,31 @@ export function tryLoadOptionalTrafficModel(url: string, targetLen: number): Pro
               if (size.x > size.z) norm.rotation.y = Math.PI / 2;
               norm.scale.setScalar(targetLen / maxSpan);
               norm.updateMatrixWorld(true);
+
               const sBox = new THREE.Box3().setFromObject(norm);
               const sCtr = new THREE.Vector3();
               sBox.getCenter(sCtr);
               norm.position.set(-sCtr.x, -sBox.min.y, -sCtr.z);
-              wrap.add(norm);
-              resolve(wrap);
+
+              // Rotate inner container group (e.g., Math.PI fixes car.glb facing backward!)
+              orientGroup.rotation.y = rotateY;
+              orientGroup.add(norm);
+              wrap.add(orientGroup);
+              wrap.updateMatrixWorld(true);
+
+              const finalBox = new THREE.Box3().setFromObject(wrap);
+              const finalSize = new THREE.Vector3();
+              finalBox.getSize(finalSize);
+              const lengthZ = Math.max(1.5, finalSize.z);
+              const widthX = Math.max(1.0, finalSize.x);
+
+              resolve({
+                template: wrap,
+                lengthZ,
+                widthX,
+                halfLength: lengthZ * 0.5,
+                halfWidth: widthX * 0.5,
+              });
             } catch {
               resolve(null);
             }

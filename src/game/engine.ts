@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { buildLobbyStandingRacer, buildSportsBike, loadSuperbikeTemplate, type BikeSkinConfig, type BuiltBike, type RacerSuitConfig } from './superbike.ts';
 import { DEFAULT_SEATED_POSE, disposeObject3D, instantiateRacerFromTemplate, loadRacerTemplate, type RacerGlbRig, type RiderPoseParams } from './racer.ts';
 import { createMultiPartTrafficVehicle, tryLoadOptionalTrafficModel } from './trafficModels.ts';
+import { buildInviteUrl, generateRoomCode, makeLocalPlayerId, normalizeRoomCode, RoomSyncSession, type RoomState } from './roomSync.ts';
 
 let initialized = false;
 
@@ -80,7 +81,7 @@ const renderer = new THREE.WebGLRenderer({
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 0.95;
-renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = !isSoftwareGl;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -937,12 +938,12 @@ trophyGroup.add(pedCol, pedRing, cupBase, cupStem, cupBowl, cupHandleL, cupHandl
 lobbyStageGroup.add(trophyGroup);
 
 // Showroom Overhead Crisp Spotlights (high-contrast studio look on #121418 dark charcoal floor)
-const lobbySpotLight = new THREE.SpotLight(0xfff5e6, 22, 26, Math.PI / 4.4, 0.42, 1.0);
+const lobbySpotLight = new THREE.SpotLight(0xfff5e6, 14, 26, Math.PI / 4.4, 0.42, 1.0);
 lobbySpotLight.position.set(2.4, 5.15, 3.2);
 lobbySpotLight.target.position.set(0, 0.78, 0);
 lobbyStageGroup.add(lobbySpotLight, lobbySpotLight.target);
 
-const lobbyKeySpotL = new THREE.SpotLight(0xeef6ff, 16, 26, Math.PI / 4.2, 0.45, 1.0);
+const lobbyKeySpotL = new THREE.SpotLight(0xeef6ff, 10, 26, Math.PI / 4.2, 0.45, 1.0);
 lobbyKeySpotL.position.set(-2.6, 5.15, 2.2);
 lobbyKeySpotL.target.position.set(0.1, 0.85, 0);
 lobbyStageGroup.add(lobbyKeySpotL, lobbyKeySpotL.target);
@@ -2146,6 +2147,7 @@ const playerBike = buildSportsBike({
   neonColor: 0x00e639,
   helmetColor: 0x111317,
   accentColor: 0x00e639,
+  preserveOriginalGlb: true,
   hasLights: true,
   ...sharedBikeTexOpts,
 });
@@ -2384,48 +2386,34 @@ function createTrafficVehicle(type: 'sedan' | 'suv' | 'truck', colorHex: number)
   return createMultiPartTrafficVehicle(type, colorHex, sharedTrafficAssets);
 }
 
-// Optional auto-load of /models/car.glb and /models/truck.glb if present in public/models/
-try {
-  tryLoadOptionalTrafficModel('/models/car.glb', 4.5).then((carTpl) => {
-    if (!carTpl) return;
-    trafficPool.forEach((v) => {
-      if (v.type !== 'truck') {
-        v.mesh.children.slice().forEach((ch: THREE.Object3D) => {
-          if (!(ch as THREE.Sprite).isSprite) v.mesh.remove(ch);
-        });
-        v.mesh.add(carTpl.clone(true));
-      }
-    });
-  });
-  tryLoadOptionalTrafficModel('/models/truck.glb', 7.6).then((truckTpl) => {
-    if (!truckTpl) return;
-    trafficPool.forEach((v) => {
-      if (v.type === 'truck') {
-        v.mesh.children.slice().forEach((ch: THREE.Object3D) => {
-          if (!(ch as THREE.Sprite).isSprite) v.mesh.remove(ch);
-        });
-        v.mesh.add(truckTpl.clone(true));
-      }
-    });
-  });
-} catch {
-  // Multi-part procedural 3D vehicles remain active cleanly
-}
-
-// Traffic pool (absolute trackDist shared by Player and all 3 Bots)
-const TRAFFIC_COUNT = 22;
+// Fixed reusable traffic pool (6 cars + 3 trucks = 9 active vehicles total for smooth 60 FPS)
+// car.glb is verified facing +Z -> rotate by Math.PI (180°) so headlights face forward (-Z)
+// truck.glb is verified facing -Z -> rotate by 0 (cab forward, trailer behind!)
+const TRAFFIC_COUNT = 9;
 const trafficPool: any[] = [];
-const TYPES: Array<'sedan' | 'suv' | 'truck'> = ['sedan', 'suv', 'sedan', 'truck', 'suv'];
+const TYPES: Array<'sedan' | 'suv' | 'truck'> = [
+  'sedan', 'suv', 'truck',
+  'sedan', 'suv', 'truck',
+  'sedan', 'suv', 'truck',
+];
 for (let i = 0; i < TRAFFIC_COUNT; i++) {
-  const tType = TYPES[i % TYPES.length];
+  const tType = TYPES[i];
   const colorHex = CAR_COLORS[(i * 3 + 1) % CAR_COLORS.length];
   const built = createTrafficVehicle(tType, colorHex);
+  // Disable expensive real-time shadows on all traffic meshes
+  built.group.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      obj.castShadow = false;
+      obj.receiveShadow = false;
+    }
+  });
   scene.add(built.group);
   trafficPool.push({
     mesh: built.group,
     wheels: built.wheels,
     halfWidth: built.halfWidth,
     halfLength: built.halfLength,
+    lengthZ: built.halfLength * 2,
     type: tType,
     indMatL: built.indMatL,
     indMatR: built.indMatR,
@@ -2436,8 +2424,8 @@ for (let i = 0; i < TRAFFIC_COUNT; i++) {
     lane: i % 4,
     targetLane: i % 4,
     x: LANE_CENTERS[i % 4],
-    trackDist: 100 + i * 30,
-    relZ: -100 - i * 30,
+    trackDist: 110 + i * 42,
+    relZ: -110 - i * 42,
     speed: 18,
     nearMissed: false,
     hitCooldown: 0,
@@ -2448,6 +2436,46 @@ for (let i = 0; i < TRAFFIC_COUNT; i++) {
     changingLane: false,
     yawAngle: 0,
   });
+}
+
+// Load /models/car.glb (rotated 180° around Y -> headlights forward down -Z)
+// and /models/truck.glb (verified cab forward down -Z) ONCE at startup.
+// Pooled clones share BufferGeometry & Materials with castShadow/receiveShadow disabled!
+try {
+  tryLoadOptionalTrafficModel('/models/car.glb', 4.5, Math.PI).then((carData) => {
+    if (!carData) return;
+    trafficPool.forEach((v) => {
+      if (v.type === 'truck') return;
+      for (let c = v.mesh.children.length - 1; c >= 0; c--) {
+        const ch = v.mesh.children[c];
+        if (!(ch as THREE.Sprite).isSprite) v.mesh.remove(ch);
+      }
+      // Three.js .clone(true) shares BufferGeometry & Material references (zero deep texture clone!)
+      v.mesh.add(carData.template.clone(true));
+      v.wheels = []; // Static high-poly GLB mesh avoids per-frame wheel node overhead
+      v.lengthZ = carData.lengthZ;
+      v.halfLength = carData.halfLength;
+      v.halfWidth = Math.min(carData.halfWidth, 1.05);
+    });
+  });
+
+  tryLoadOptionalTrafficModel('/models/truck.glb', 7.8, 0).then((truckData) => {
+    if (!truckData) return;
+    trafficPool.forEach((v) => {
+      if (v.type !== 'truck') return;
+      for (let c = v.mesh.children.length - 1; c >= 0; c--) {
+        const ch = v.mesh.children[c];
+        if (!(ch as THREE.Sprite).isSprite) v.mesh.remove(ch);
+      }
+      v.mesh.add(truckData.template.clone(true));
+      v.wheels = [];
+      v.lengthZ = truckData.lengthZ;
+      v.halfLength = truckData.halfLength;
+      v.halfWidth = Math.min(truckData.halfWidth, 1.32);
+    });
+  });
+} catch {
+  // Multi-part procedural 3D vehicles remain active cleanly if GLBs fail
 }
 
 // Spark particle burst on crash
@@ -2985,14 +3013,14 @@ const BIKE_SKINS = [
     id: 'kawasaki_green',
     name: 'Kawasaki Ninja H2R',
     rarity: 'rare',
-    desc: 'Glossy metallic black fairings with Kawasaki Racing Green accents',
+    desc: 'Deep glossy jet-black fairings with Kawasaki Neon Green accents',
     price: 0,
-    bodyColor: 0x12151a,
+    bodyColor: 0x14181f,
     fairingColor: 0x00e639,
-    rimColor: 0x1b1f26,
+    rimColor: 0xd4d8df,
     neonColor: 0x00e639,
-    roughness: 0.22,
-    metalness: 0.25,
+    roughness: 0.28,
+    metalness: 0.15,
     clearcoat: 1.0,
     swatch: '#00e639',
   },
@@ -3066,6 +3094,22 @@ const BIKE_SKINS = [
     clearcoat: 1.0,
     swatch: '#eab308',
   },
+  {
+    id: 'grandmaster_apex',
+    name: 'Grandmaster Crimson',
+    rarity: 'legendary',
+    desc: 'Exclusive Ranked Grandmaster skin — obsidian & molten crimson',
+    price: 999999,
+    exclusive: true,
+    bodyColor: 0x0f0b14,
+    fairingColor: 0xf43f5e,
+    rimColor: 0xfbbf24,
+    neonColor: 0xf43f5e,
+    roughness: 0.18,
+    metalness: 0.22,
+    clearcoat: 1.0,
+    swatch: '#f43f5e',
+  },
 ];
 
 const RACER_SUITS = [
@@ -3124,6 +3168,21 @@ const RACER_SUITS = [
     visorEmissive: 0xf59e0b,
     visorGlow: 1.3,
     swatch: '#fbbf24',
+  },
+  {
+    id: 'grandmaster_suit',
+    name: 'Grandmaster Warlord',
+    rarity: 'legendary',
+    desc: 'Exclusive Ranked Grandmaster suit — obsidian, crimson & gold visor',
+    price: 999999,
+    exclusive: true,
+    jacketColor: 0x160f1d,
+    accentColor: 0xf43f5e,
+    helmetColor: 0xfbbf24,
+    visorColor: 0xf43f5e,
+    visorEmissive: 0xf43f5e,
+    visorGlow: 1.6,
+    swatch: '#f43f5e',
   },
 ];
 
@@ -3225,13 +3284,133 @@ function xpNeededForLevel(lvl: number) {
   return 120 + (lvl - 1) * 35;
 }
 
-function getRankTier(level: number) {
-  if (level >= 90) return { name: 'Grandmaster', color: '#f43f5e' };
-  if (level >= 70) return { name: 'Heroic', color: '#ef4444' };
-  if (level >= 45) return { name: 'Diamond', color: '#38bdf8' };
-  if (level >= 25) return { name: 'Gold', color: '#fbbf24' };
-  if (level >= 10) return { name: 'Silver', color: '#cbd5e1' };
-  return { name: 'Bronze', color: '#d97706' };
+interface RankedTierDef {
+  id: string;
+  name: string;
+  minRp: number;
+  color: string;
+  accent: string;
+  glow: string;
+  rewardText: string;
+  claim: (d: any) => void;
+}
+
+const RANKED_TIERS: RankedTierDef[] = [
+  {
+    id: 'bronze',
+    name: 'Bronze',
+    minRp: 0,
+    color: '#d97706',
+    accent: '#fbbf24',
+    glow: 'rgba(217,119,6,0.45)',
+    rewardText: '+200 Gold',
+    claim: (d) => { d.coins += 200; },
+  },
+  {
+    id: 'silver',
+    name: 'Silver',
+    minRp: 300,
+    color: '#cbd5e1',
+    accent: '#f8fafc',
+    glow: 'rgba(203,213,225,0.45)',
+    rewardText: '+400 Gold · +1 Token',
+    claim: (d) => { d.coins += 400; d.tokens += 1; },
+  },
+  {
+    id: 'gold',
+    name: 'Gold',
+    minRp: 700,
+    color: '#fbbf24',
+    accent: '#fef08a',
+    glow: 'rgba(251,191,36,0.5)',
+    rewardText: '+750 Gold · +1 Room Card',
+    claim: (d) => { d.coins += 750; d.roomCards = (d.roomCards || 0) + 1; },
+  },
+  {
+    id: 'platinum',
+    name: 'Platinum',
+    minRp: 1200,
+    color: '#2dd4bf',
+    accent: '#99f6e4',
+    glow: 'rgba(45,212,191,0.5)',
+    rewardText: '+1,200 Gold · +2 Tokens',
+    claim: (d) => { d.coins += 1200; d.tokens += 2; },
+  },
+  {
+    id: 'diamond',
+    name: 'Diamond',
+    minRp: 1800,
+    color: '#38bdf8',
+    accent: '#bae6fd',
+    glow: 'rgba(56,189,248,0.55)',
+    rewardText: '+2,000 Gold · +2 Room Cards',
+    claim: (d) => { d.coins += 2000; d.roomCards = (d.roomCards || 0) + 2; },
+  },
+  {
+    id: 'heroic',
+    name: 'Heroic',
+    minRp: 2500,
+    color: '#ef4444',
+    accent: '#fca5a5',
+    glow: 'rgba(239,68,68,0.58)',
+    rewardText: '+3,500 Gold · +4 Tokens · +2 Room Cards',
+    claim: (d) => { d.coins += 3500; d.tokens += 4; d.roomCards = (d.roomCards || 0) + 2; },
+  },
+  {
+    id: 'grandmaster',
+    name: 'Grandmaster',
+    minRp: 3500,
+    color: '#f43f5e',
+    accent: '#fde047',
+    glow: 'rgba(244,63,94,0.68)',
+    rewardText: 'Exclusive Grandmaster Bike & Suit Skins · +5,000 Gold',
+    claim: (d) => {
+      d.coins += 5000;
+      if (!d.ownedSkins.includes('grandmaster_apex')) d.ownedSkins.push('grandmaster_apex');
+      if (!d.ownedSuits.includes('grandmaster_suit')) d.ownedSuits.push('grandmaster_suit');
+      d.equippedSkin = 'grandmaster_apex';
+      d.equippedSuit = 'grandmaster_suit';
+    },
+  },
+];
+
+function getRankTierByRp(rp: number): RankedTierDef {
+  let current = RANKED_TIERS[0];
+  for (let i = 0; i < RANKED_TIERS.length; i++) {
+    if (rp >= RANKED_TIERS[i].minRp) current = RANKED_TIERS[i];
+  }
+  return current;
+}
+
+function getRankTier(_level: number) {
+  return getRankTierByRp(playerData ? (playerData.rankPoints || 0) : 0);
+}
+
+function createRankCrestSvg(tier: RankedTierDef, size = 40): string {
+  const starOrCrown = tier.id === 'grandmaster'
+    ? `<polygon points="20,10 23,18 31,15 27,26 13,26 9,15 17,18" fill="${tier.accent}" stroke="#fff" stroke-width="0.8"/>`
+    : tier.id === 'heroic'
+      ? `<polygon points="20,10 24,19 32,20 25,25 27,32 20,27 13,32 15,25 8,20 16,19" fill="${tier.accent}"/>`
+      : tier.id === 'diamond'
+        ? `<polygon points="20,10 29,20 20,30 11,20" fill="${tier.accent}" opacity="0.95"/>`
+        : tier.id === 'platinum'
+          ? `<polygon points="20,11 28,16 28,25 20,30 12,25 12,16" fill="${tier.accent}" opacity="0.9"/>`
+          : `<polygon points="20,12 22.8,17.8 29,18.6 24.5,23 25.6,29 20,26 14.4,29 15.5,23 11,18.6 17.2,17.8" fill="${tier.accent}" opacity="0.92"/>`;
+  return `<svg viewBox="0 0 40 40" width="${size}" height="${size}" style="filter:drop-shadow(0 0 6px ${tier.glow});" aria-hidden="true">
+    <path d="M20 3 L35 9 L33 25 L20 37 L7 25 L5 9 Z" fill="#0f172a" stroke="${tier.color}" stroke-width="2.6"/>
+    <path d="M20 7 L31 11.5 L29.5 23.5 L20 32.5 L10.5 23.5 L9 11.5 Z" fill="${tier.color}" fill-opacity="0.28" stroke="${tier.accent}" stroke-width="1"/>
+    ${starOrCrown}
+  </svg>`;
+}
+
+function countReadyRankRewards(): number {
+  const rp = playerData.rankPoints || 0;
+  const claimed = playerData.claimedRankRewards || [];
+  let c = 0;
+  for (let i = 0; i < RANKED_TIERS.length; i++) {
+    if (rp >= RANKED_TIERS[i].minRp && !claimed.includes(RANKED_TIERS[i].id)) c++;
+  }
+  return c;
 }
 
 function loadPlayerData() {
@@ -3252,6 +3431,7 @@ function loadPlayerData() {
     equippedSuit: 'street_pro',
     stats: { totalPlaySeconds: 0, totalWins: 0, totalRaces: 0 },
     claimedEvents: [],
+    claimedRankRewards: [] as string[],
     selectedMode: 'ranked',
     selectedBiome: 'nature',
     selectedWeather: 'sunset',
@@ -3298,6 +3478,7 @@ function loadPlayerData() {
         totalRaces: Math.max(0, Number(parsed.stats && parsed.stats.totalRaces) || 0),
       },
       claimedEvents: Array.isArray(parsed.claimedEvents) ? parsed.claimedEvents : [],
+      claimedRankRewards: Array.isArray(parsed.claimedRankRewards) ? parsed.claimedRankRewards : [],
       selectedMode: parsed.selectedMode === 'classic' ? 'classic' : 'ranked',
       selectedBiome: BIOME_IDS.includes(parsed.selectedBiome) ? parsed.selectedBiome : 'nature',
       selectedWeather: ['sunset', 'night', 'rain'].includes(parsed.selectedWeather) ? parsed.selectedWeather : legacyWeather,
@@ -3328,26 +3509,16 @@ function applyCustomizationToPlayerBike(overrideSkinId?: string | null, override
   const skin = (BIKE_SKINS.find((s) => s.id === skinId) || BIKE_SKINS[0]) as any;
   const suit = RACER_SUITS.find((s) => s.id === suitId) || RACER_SUITS[0];
 
-  // Force live recolouring on outer body & accent fairings (map already stripped to null!)
-  playerBike.bodyFairingMat.map = null;
+  // Preserve 100% original Kawasaki Ninja H2 GLB PBR materials by default.
+  // Only apply a subtle color tint to main fairing/body meshes when a different Store/Vault skin is equipped!
+  if (skin.id === 'kawasaki_green') {
+    playerBike.setFairingTint(null);
+  } else {
+    playerBike.setFairingTint(skin.fairingColor);
+  }
   playerBike.bodyFairingMat.color.setHex(skin.bodyColor ?? skin.fairingColor);
-  playerBike.bodyFairingMat.roughness = skin.roughness;
-  playerBike.bodyFairingMat.metalness = skin.metalness;
-  playerBike.bodyFairingMat.clearcoat = skin.clearcoat;
-  playerBike.bodyFairingMat.clearcoatRoughness = 0.1;
-  playerBike.bodyFairingMat.needsUpdate = true;
-
-  playerBike.fairingMat.map = null;
   playerBike.fairingMat.color.setHex(skin.fairingColor);
-  playerBike.fairingMat.roughness = skin.roughness;
-  playerBike.fairingMat.metalness = skin.metalness;
-  playerBike.fairingMat.clearcoat = skin.clearcoat;
-  playerBike.fairingMat.clearcoatRoughness = 0.1;
-  playerBike.fairingMat.needsUpdate = true;
-
-  playerBike.rimMat.map = null;
   playerBike.rimMat.color.setHex(skin.rimColor);
-  playerBike.rimMat.needsUpdate = true;
   playerBike.neonMat.color.setHex(skin.neonColor);
   playerBike.neonMat.emissive.setHex(skin.neonColor);
   podiumTopRingMat.color.setHex(skin.neonColor);
@@ -3384,7 +3555,7 @@ function applyGraphicsQuality() {
     const m = bloomHaloMaterials[i];
     m.opacity = (m.userData.baseOpacity || 0.5) * haloMult;
   }
-  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isHigh ? 2 : 1.25));
+  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isHigh ? 1.5 : 1.2));
 }
 
 function setPlayerHeadlightIntensity(mainIntensity: number, fillIntensity: number) {
@@ -4106,6 +4277,16 @@ function syncProfileUI() {
   const evBadge = document.getElementById('events-ready-badge')!;
   evBadge.textContent = readyCount > 0 ? `${readyCount} Claim` : 'View';
 
+  // Free Fire-style Ranked Button on Left Sidebar
+  const rpNow = playerData.rankPoints || 0;
+  const readyRankRewards = countReadyRankRewards();
+  const elRankedCrest = document.getElementById('ranked-nav-crest');
+  if (elRankedCrest) elRankedCrest.innerHTML = createRankCrestSvg(tier, 24);
+  const elRankedSub = document.getElementById('ranked-nav-sub');
+  if (elRankedSub) elRankedSub.textContent = `${tier.name} · ${rpNow.toLocaleString()} RP`;
+  const elRankedBadge = document.getElementById('ranked-nav-badge');
+  if (elRankedBadge) elRankedBadge.textContent = readyRankRewards > 0 ? `${readyRankRewards} Claim` : tier.name.toUpperCase();
+
   document.getElementById('store-coins')!.textContent = `${playerData.coins.toLocaleString()} Gold`;
 
   ['finish', 'garage'].forEach((prefix) => {
@@ -4174,10 +4355,12 @@ elNameInput.addEventListener('keydown', (e: KeyboardEvent) => {
 });
 
 // Room Code Invite Friend copy button (shared between Lobby & Custom Room modal)
-let roomCode = 'ASR-' + String(Math.floor(1000 + Math.random() * 9000));
+let roomCode = generateRoomCode();
 function syncRoomCodeDisplays() {
-  document.getElementById('lobby-room-code')!.textContent = roomCode;
-  document.getElementById('custom-room-code')!.textContent = roomCode;
+  const lobbyEl = document.getElementById('lobby-room-code');
+  if (lobbyEl) lobbyEl.textContent = roomCode;
+  const activeEl = document.getElementById('lobby-active-room-code');
+  if (activeEl) activeEl.textContent = roomCode;
 }
 syncRoomCodeDisplays();
 const btnCopyRoom = document.getElementById('btn-copy-room')!;
@@ -4234,16 +4417,172 @@ document.querySelectorAll('#weather-options .weather-btn').forEach((btn) => {
   });
 });
 
-// Free Fire-Style Create Custom Room Modal (2-Lap 5,000m format)
+// Free Fire-Style Create / Join / Invite Room Match Modal + Local Multi-Tab Sync (BroadcastChannel)
 const elRoomModal = document.getElementById('room-modal')!;
+const elRoomTabs = document.getElementById('room-tabs')!;
+const elRoomViewCreate = document.getElementById('room-view-create')!;
+const elRoomViewJoin = document.getElementById('room-view-join')!;
+const elRoomViewLobby = document.getElementById('room-view-lobby')!;
+const elRoomHeading = document.getElementById('room-modal-heading')!;
+const elRoomJoinInput = document.getElementById('room-join-code-input') as HTMLInputElement;
+const elRoomJoinMsg = document.getElementById('room-join-msg')!;
+const elRoomLobbyMsg = document.getElementById('room-lobby-msg')!;
+const elRoomToast = document.getElementById('room-toast')!;
+const elRoomAutoFillToggle = document.getElementById('room-autofill-toggle') as HTMLInputElement;
+const elBtnRoomReady = document.getElementById('btn-room-ready-toggle') as HTMLButtonElement;
+const elBtnStartRoom = document.getElementById('btn-start-room') as HTMLButtonElement;
+
 let roomDraftBiome = playerData.selectedBiome;
 let roomDraftWeather = playerData.selectedWeather;
+let roomDraftLaps = 2;
+let roomActiveTab: 'create' | 'join' = 'create';
+let roomInLobby = false;
+let roomToastTimer: number | null = null;
+const localRoomPlayerId = makeLocalPlayerId();
+const roomSync = new RoomSyncSession();
+
+const BOT_SLOT_NAMES = ['BOT_ARJUN', 'BOT_VIKRAM', 'BOT_ROHAN'];
+const BOT_SLOT_SWATCHES = ['#06b6d4', '#10b981', '#a855f7'];
+
+function showRoomToast(text: string): void {
+  elRoomToast.textContent = text;
+  elRoomToast.classList.add('show');
+  if (roomToastTimer) clearTimeout(roomToastTimer);
+  roomToastTimer = window.setTimeout(() => {
+    elRoomToast.classList.remove('show');
+  }, 2200);
+}
+
+function getLocalRoomProfile() {
+  const skin = BIKE_SKINS.find((s) => s.id === playerData.equippedSkin) || BIKE_SKINS[0];
+  return {
+    id: localRoomPlayerId,
+    name: playerData.playerName,
+    swatch: skin.swatch,
+  };
+}
+
+function setRoomView(view: 'create' | 'join' | 'lobby'): void {
+  roomInLobby = view === 'lobby';
+  if (view === 'create' || view === 'join') roomActiveTab = view;
+  elRoomTabs.classList.toggle('hidden', roomInLobby);
+  document.getElementById('tab-room-create')!.classList.toggle('active', roomActiveTab === 'create');
+  document.getElementById('tab-room-join')!.classList.toggle('active', roomActiveTab === 'join');
+  elRoomViewCreate.classList.toggle('hidden', view !== 'create');
+  elRoomViewJoin.classList.toggle('hidden', view !== 'join');
+  elRoomViewLobby.classList.toggle('hidden', view !== 'lobby');
+  elRoomHeading.textContent = view === 'lobby' ? 'Room Waiting Lobby' : (view === 'join' ? 'Join Room Match' : 'Create Room Match');
+}
+
+function renderRoomWaitingLobby(state: RoomState): void {
+  roomCode = state.code;
+  syncRoomCodeDisplays();
+  const isHost = roomSync.isHostPlayer();
+  const biomeShort = getBiomeInfo(state.biome).short;
+  document.getElementById('room-lobby-settings-summary')!.textContent =
+    `${biomeShort} · ${state.weather.toUpperCase()} · ${state.laps} ${state.laps === 1 ? 'LAP' : 'LAPS'}`;
+  document.getElementById('room-lobby-role-label')!.textContent = isHost ? 'HOST' : 'PLAYER';
+
+  elRoomAutoFillToggle.checked = state.autoFillBots;
+  elRoomAutoFillToggle.disabled = !isHost;
+
+  const slotsEl = document.getElementById('room-lobby-slots')!;
+  slotsEl.innerHTML = '';
+
+  for (let i = 0; i < 4; i++) {
+    const p = state.players[i];
+    const slot = document.createElement('div');
+    if (p) {
+      const isSelf = p.id === localRoomPlayerId;
+      slot.className = `squad-slot${isSelf ? ' is-self' : ''}`;
+      const badgeCls = p.isHost ? 'host' : (p.ready ? 'ready' : 'waiting');
+      const badgeText = p.isHost ? 'HOST' : (p.ready ? 'READY' : 'NOT READY');
+      slot.innerHTML = `
+        <div class="squad-slot-left">
+          <span class="legend-swatch" style="background:${p.swatch};"></span>
+          <span class="squad-slot-name">${p.name}${isSelf ? ' (YOU)' : ''}</span>
+        </div>
+        <span class="room-slot-status ${badgeCls}">${badgeText}</span>
+      `;
+    } else if (state.autoFillBots) {
+      const bIdx = Math.max(0, (i - 1) % BOT_SLOT_NAMES.length);
+      slot.className = 'squad-slot';
+      slot.innerHTML = `
+        <div class="squad-slot-left">
+          <span class="legend-swatch" style="background:${BOT_SLOT_SWATCHES[bIdx]};"></span>
+          <span class="squad-slot-name">${BOT_SLOT_NAMES[bIdx]}</span>
+        </div>
+        <span class="room-slot-status bot">AUTO-FILL AI</span>
+      `;
+    } else {
+      slot.className = 'squad-slot';
+      slot.innerHTML = `
+        <div class="squad-slot-left">
+          <span class="legend-swatch" style="background:#334155;"></span>
+          <span class="squad-slot-name" style="color:#64748b;">Open Teammate Slot</span>
+        </div>
+        <span class="room-slot-status bot">WAITING</span>
+      `;
+    }
+    slotsEl.appendChild(slot);
+  }
+
+  // Host gets START MATCH; joined players get READY toggle & wait status
+  elBtnRoomReady.classList.toggle('hidden', isHost);
+  if (!isHost) {
+    const me = state.players.find((p) => p.id === localRoomPlayerId);
+    const isReady = Boolean(me && me.ready);
+    elBtnRoomReady.textContent = isReady ? 'CANCEL READY' : 'READY';
+    elBtnRoomReady.style.background = isReady ? 'rgba(0, 230, 57, 0.22)' : 'transparent';
+    elBtnStartRoom.classList.add('hidden');
+    elRoomLobbyMsg.textContent = state.hostId
+      ? (isReady ? 'Ready! Waiting for Host to start the match…' : 'Tap READY when you are set to race.')
+      : 'Waiting for Host tab on this PC to respond…';
+  } else {
+    elBtnStartRoom.classList.remove('hidden');
+    const unlimActive = isUnlimitedRoomActive();
+    const canAfford = unlimActive || playerData.roomCards > 0;
+    elBtnStartRoom.textContent = unlimActive ? 'START MATCH (FREE)' : (canAfford ? 'START MATCH (1 CARD)' : 'NEED 1 ROOM CARD');
+    elBtnStartRoom.disabled = !canAfford;
+    const guestCount = Math.max(0, state.players.length - 1);
+    const notReadyGuests = state.players.filter((p) => !p.isHost && !p.ready).length;
+    elRoomLobbyMsg.textContent = guestCount === 0
+      ? 'Share the Invite Link or open in a 2nd tab to test multiplayer sync.'
+      : (notReadyGuests > 0 ? `${notReadyGuests} player(s) not ready yet.` : 'All players ready! Host can start.');
+  }
+}
+
+roomSync.onState((state) => {
+  if (roomInLobby) renderRoomWaitingLobby(state);
+});
+
+roomSync.onError((msg) => {
+  if (roomInLobby) elRoomLobbyMsg.textContent = msg;
+  else elRoomJoinMsg.textContent = msg;
+});
+
+roomSync.onMatchStart((state) => {
+  // Consume 1 Room Card on Host only when starting (unless 10h Unlimited pass is active)
+  if (roomSync.isHostPlayer() && !isUnlimitedRoomActive()) {
+    playerData.roomCards = Math.max(0, playerData.roomCards - 1);
+    savePlayerData();
+  }
+  elRoomModal.classList.add('hidden');
+  roomInLobby = false;
+  startOrRestartRace({
+    mode: 'room',
+    biome: state.biome,
+    weather: state.weather,
+    lapDistance: ROOM_LAP_DISTANCE,
+    totalLaps: state.laps,
+  });
+});
 
 function renderRoomModal() {
-  const skin = BIKE_SKINS.find((s) => s.id === playerData.equippedSkin) || BIKE_SKINS[0];
-  document.getElementById('room-self-name')!.textContent = playerData.playerName;
-  document.getElementById('room-self-swatch')!.style.background = skin.swatch;
-  syncRoomCodeDisplays();
+  if (roomInLobby && roomSync.getState()) {
+    renderRoomWaitingLobby(roomSync.getState()!);
+    return;
+  }
 
   const unlimActive = isUnlimitedRoomActive();
   const unlimRem = Math.max(0, (playerData.unlimitedRoomUntil || 0) - Date.now());
@@ -4251,7 +4590,7 @@ function renderRoomModal() {
   const title = document.getElementById('room-card-status-title')!;
   const sub = document.getElementById('room-card-status-sub')!;
   const pill = document.getElementById('room-modal-card-pill')!;
-  const startRoomBtn = document.getElementById('btn-start-room') as HTMLButtonElement;
+  const createBtn = document.getElementById('btn-create-room-lobby') as HTMLButtonElement;
 
   banner.classList.toggle('unlimited', unlimActive);
   pill.classList.toggle('unlimited', unlimActive);
@@ -4260,20 +4599,17 @@ function renderRoomModal() {
     title.textContent = '10-Hour Unlimited Room Pass Active';
     sub.textContent = `Create unlimited custom rooms · Expires in ${formatCountdownMs(unlimRem)}`;
     pill.textContent = formatCountdownMs(unlimRem);
-    startRoomBtn.textContent = 'CREATE & START (FREE)';
-    startRoomBtn.disabled = false;
+    createBtn.disabled = false;
   } else if (playerData.roomCards > 0) {
     title.textContent = `Room Cards: ${playerData.roomCards} Available`;
-    sub.textContent = 'Starting a custom 2-Lap room consumes 1 Room Card';
+    sub.textContent = 'Starting a custom room consumes 1 Room Card (on match start)';
     pill.textContent = `${playerData.roomCards} ${playerData.roomCards === 1 ? 'Card' : 'Cards'}`;
-    startRoomBtn.textContent = 'CREATE & START (1 CARD)';
-    startRoomBtn.disabled = false;
+    createBtn.disabled = false;
   } else {
     title.textContent = 'No Room Cards Available';
     sub.textContent = 'Play 10 mins (10h Unlimited) or 1 hour (+1 Card) in Events!';
     pill.textContent = '0 Cards';
-    startRoomBtn.textContent = 'NEED 1 ROOM CARD';
-    startRoomBtn.disabled = true;
+    createBtn.disabled = true;
   }
 
   document.querySelectorAll('#room-biome-options .biome-chip').forEach((btn) => {
@@ -4282,11 +4618,17 @@ function renderRoomModal() {
   document.querySelectorAll('#room-weather-options .weather-btn').forEach((btn) => {
     btn.classList.toggle('active', btn.getAttribute('data-weather') === roomDraftWeather);
   });
+  document.querySelectorAll('#room-laps-options .weather-btn').forEach((btn) => {
+    btn.classList.toggle('active', Number(btn.getAttribute('data-laps')) === roomDraftLaps);
+  });
 }
 
 document.getElementById('btn-open-room-match')!.addEventListener('click', () => {
-  roomDraftBiome = playerData.selectedBiome;
-  roomDraftWeather = playerData.selectedWeather;
+  if (!roomInLobby) {
+    roomDraftBiome = playerData.selectedBiome;
+    roomDraftWeather = playerData.selectedWeather;
+    setRoomView(roomActiveTab);
+  }
   renderRoomModal();
   elRoomModal.classList.remove('hidden');
 });
@@ -4294,17 +4636,14 @@ document.getElementById('btn-close-room')!.addEventListener('click', () => {
   elRoomModal.classList.add('hidden');
   syncProfileUI();
 });
-document.getElementById('btn-regen-room-code')!.addEventListener('click', () => {
-  roomCode = 'ASR-' + String(Math.floor(1000 + Math.random() * 9000));
-  syncRoomCodeDisplays();
+document.getElementById('tab-room-create')!.addEventListener('click', () => {
+  setRoomView('create');
+  renderRoomModal();
 });
-const btnCopyCustomRoom = document.getElementById('btn-copy-custom-room')!;
-btnCopyCustomRoom.addEventListener('click', () => {
-  if (navigator.clipboard && navigator.clipboard.writeText) {
-    navigator.clipboard.writeText(roomCode).catch(() => {});
-  }
-  btnCopyCustomRoom.textContent = 'Copied!';
-  setTimeout(() => { btnCopyCustomRoom.textContent = 'Copy Code'; }, 1500);
+document.getElementById('tab-room-join')!.addEventListener('click', () => {
+  elRoomJoinMsg.textContent = '';
+  setRoomView('join');
+  elRoomJoinInput.focus();
 });
 document.querySelectorAll('#room-biome-options .biome-chip').forEach((btn) => {
   btn.addEventListener('click', () => {
@@ -4318,22 +4657,104 @@ document.querySelectorAll('#room-weather-options .weather-btn').forEach((btn) =>
     renderRoomModal();
   });
 });
-document.getElementById('btn-start-room')!.addEventListener('click', () => {
-  const unlimActive = isUnlimitedRoomActive();
-  if (!unlimActive) {
-    if (playerData.roomCards <= 0) return;
-    playerData.roomCards = Math.max(0, playerData.roomCards - 1);
-    savePlayerData();
-  }
-  elRoomModal.classList.add('hidden');
-  startOrRestartRace({
-    mode: 'room',
-    biome: roomDraftBiome,
-    weather: roomDraftWeather,
-    lapDistance: ROOM_LAP_DISTANCE,
-    totalLaps: 2,
+document.querySelectorAll('#room-laps-options .weather-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    roomDraftLaps = Math.max(1, Math.min(3, Number(btn.getAttribute('data-laps')) || 2));
+    renderRoomModal();
   });
 });
+
+document.getElementById('btn-create-room-lobby')!.addEventListener('click', () => {
+  const newCode = generateRoomCode();
+  roomCode = newCode;
+  syncRoomCodeDisplays();
+  setRoomView('lobby');
+  roomSync.createRoom({
+    code: newCode,
+    host: getLocalRoomProfile(),
+    biome: roomDraftBiome,
+    weather: roomDraftWeather,
+    laps: roomDraftLaps,
+    autoFillBots: true,
+  });
+  showRoomToast(`Room ${newCode} Created!`);
+});
+
+function performJoinRoom(rawCode: string): void {
+  const clean = normalizeRoomCode(rawCode);
+  if (!clean) {
+    elRoomJoinMsg.textContent = 'Enter a valid Room Code (e.g. ASR-7429).';
+    return;
+  }
+  elRoomJoinMsg.textContent = '';
+  setRoomView('lobby');
+  roomSync.joinRoom(clean, getLocalRoomProfile());
+}
+
+document.getElementById('btn-join-room-submit')!.addEventListener('click', () => {
+  performJoinRoom(elRoomJoinInput.value);
+});
+elRoomJoinInput.addEventListener('keydown', (e: KeyboardEvent) => {
+  if (e.code === 'Enter') {
+    e.preventDefault();
+    performJoinRoom(elRoomJoinInput.value);
+  }
+});
+
+const btnCopyCustomRoom = document.getElementById('btn-copy-custom-room')!;
+btnCopyCustomRoom.addEventListener('click', () => {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(roomCode).catch(() => {});
+  }
+  showRoomToast(`Room Code ${roomCode} Copied!`);
+});
+
+document.getElementById('btn-share-room-link')!.addEventListener('click', () => {
+  const url = buildInviteUrl(roomCode);
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(url).catch(() => {});
+  }
+  showRoomToast(`Invite Link Copied! Share ${roomCode}`);
+});
+
+elRoomAutoFillToggle.addEventListener('change', () => {
+  roomSync.updateSettings({ autoFillBots: elRoomAutoFillToggle.checked });
+});
+
+elBtnRoomReady.addEventListener('click', () => {
+  const st = roomSync.getState();
+  const me = st?.players.find((p) => p.id === localRoomPlayerId);
+  roomSync.setReady(!(me && me.ready));
+});
+
+document.getElementById('btn-leave-room-lobby')!.addEventListener('click', () => {
+  roomSync.leave();
+  setRoomView('create');
+  renderRoomModal();
+});
+
+elBtnStartRoom.addEventListener('click', () => {
+  if (!roomSync.isHostPlayer()) return;
+  if (!isUnlimitedRoomActive() && playerData.roomCards <= 0) return;
+  roomSync.startMatch();
+});
+
+// Auto-detect ?room=CODE from browser URL so opening a shared invite link jumps straight into that room!
+try {
+  const urlParams = new URLSearchParams(window.location.search);
+  const invitedRoom = urlParams.get('room');
+  if (invitedRoom) {
+    const cleanInvited = normalizeRoomCode(invitedRoom);
+    if (cleanInvited) {
+      elRoomJoinInput.value = cleanInvited;
+      elRoomModal.classList.remove('hidden');
+      performJoinRoom(cleanInvited);
+      showRoomToast(`Joining Room ${cleanInvited}…`);
+    }
+  }
+} catch {
+  // Ignore URL parsing errors
+}
 
 // Live 1-second ticker for 10-Hour Unlimited Room Card countdown in Lobby, Room Modal & Events
 window.setInterval(() => {
@@ -4360,6 +4781,96 @@ window.setInterval(() => {
       `Playtime: ${Math.floor(sec / 60)}m ${sec % 60}s · Wins: ${playerData.stats.totalWins} · ${cardInfo}`;
   }
 }, 1000);
+
+// Free Fire-Style Ranked Season Progression Modal (7-Tier Ladder & Claimable Rewards)
+const elRankedModal = document.getElementById('ranked-modal')!;
+
+function renderRankedModal() {
+  const rp = playerData.rankPoints || 0;
+  const currentTier = getRankTierByRp(rp);
+  const gmRp = 3500;
+  const remainingToGm = Math.max(0, gmRp - rp);
+  const pct = Math.min(100, (rp / gmRp) * 100);
+  const claimed = playerData.claimedRankRewards || [];
+
+  document.getElementById('ranked-hero-crest')!.innerHTML = createRankCrestSvg(currentTier, 62);
+  const elHeroTier = document.getElementById('ranked-hero-tier')!;
+  elHeroTier.textContent = currentTier.name.toUpperCase();
+  elHeroTier.style.color = currentTier.color;
+  document.getElementById('ranked-hero-rp')!.textContent = `${rp.toLocaleString()} RP`;
+  document.getElementById('ranked-hero-sub')!.textContent = remainingToGm > 0
+    ? `${remainingToGm.toLocaleString()} RP remaining to reach Grandmaster`
+    : 'GRANDMASTER ACHIEVED — Dominating Asphalt Squad Races!';
+  document.getElementById('ranked-hero-progress')!.style.width = `${pct.toFixed(1)}%`;
+
+  const list = document.getElementById('ranked-tiers-list')!;
+  list.innerHTML = '';
+
+  RANKED_TIERS.forEach((tier) => {
+    const unlocked = rp >= tier.minRp;
+    const isClaimed = claimed.includes(tier.id);
+    const isCurrent = tier.id === currentTier.id;
+
+    const row = document.createElement('div');
+    row.className = `rank-tier-row${isCurrent ? ' is-current' : ''}${!unlocked ? ' is-locked' : ''}`;
+    row.style.borderColor = isCurrent ? tier.color : (unlocked ? `${tier.color}66` : '');
+
+    const crestWrap = document.createElement('div');
+    crestWrap.className = 'rank-tier-crest';
+    crestWrap.innerHTML = createRankCrestSvg(tier, 42);
+
+    const meta = document.createElement('div');
+    meta.className = 'rank-tier-meta';
+    meta.innerHTML = `
+      <div class="rank-tier-head">
+        <span class="rank-tier-name" style="color:${tier.color};">${tier.name.toUpperCase()}</span>
+        <span class="rank-tier-rp-req">${tier.minRp === 0 ? '0 RP' : (tier.id === 'grandmaster' ? '3,500+ RP' : `${tier.minRp.toLocaleString()} RP`)}</span>
+        ${isCurrent ? '<span class="rank-tier-current-pill">CURRENT</span>' : ''}
+      </div>
+      <div class="rank-tier-reward">Reward: ${tier.rewardText}</div>
+    `;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    if (isClaimed) {
+      btn.className = 'rank-claim-btn is-claimed';
+      btn.textContent = 'CLAIMED';
+      btn.disabled = true;
+    } else if (unlocked) {
+      btn.className = 'rank-claim-btn can-claim';
+      btn.textContent = 'CLAIM';
+      btn.addEventListener('click', () => {
+        if (!playerData.claimedRankRewards) playerData.claimedRankRewards = [];
+        if (playerData.claimedRankRewards.includes(tier.id)) return;
+        playerData.claimedRankRewards.push(tier.id);
+        tier.claim(playerData);
+        savePlayerData();
+        applyCustomizationToPlayerBike();
+        syncProfileUI();
+        renderRankedModal();
+        audio.playLevelUp();
+      });
+    } else {
+      btn.className = 'rank-claim-btn is-locked';
+      btn.textContent = `${(tier.minRp - rp).toLocaleString()} RP`;
+      btn.disabled = true;
+    }
+
+    row.appendChild(crestWrap);
+    row.appendChild(meta);
+    row.appendChild(btn);
+    list.appendChild(row);
+  });
+}
+
+document.getElementById('btn-open-ranked')!.addEventListener('click', () => {
+  renderRankedModal();
+  elRankedModal.classList.remove('hidden');
+});
+document.getElementById('btn-close-ranked')!.addEventListener('click', () => {
+  elRankedModal.classList.add('hidden');
+  syncProfileUI();
+});
 
 // Free Fire-Style 3D Live Try-On Store (Rarity Cards + Live Preview + Smooth Zoom)
 let storeOpen = false;
@@ -4398,6 +4909,7 @@ function renderStore() {
     const card = document.createElement('div');
     card.className = `store-card rarity-${rarity} ${equipped ? 'equipped' : ''} ${isPreviewing ? 'previewing' : ''}`;
     card.setAttribute('data-preview-item', item.id);
+    const isExclusive = Boolean((item as any).exclusive);
     card.innerHTML = `
       <div class="store-card-left">
         <div class="swatch-preview" style="background:${item.swatch};"></div>
@@ -4410,8 +4922,8 @@ function renderStore() {
           <div class="upgrade-lvl">${item.desc}</div>
         </div>
       </div>
-      <button type="button" class="btn-upgrade" data-item="${item.id}" ${!owned && playerData.coins < item.price ? 'disabled' : ''}>
-        ${equipped ? 'Equipped' : (owned ? 'Equip' : `${item.price.toLocaleString()} Gold`)}
+      <button type="button" class="btn-upgrade" data-item="${item.id}" ${!owned && (isExclusive || playerData.coins < item.price) ? 'disabled' : ''}>
+        ${equipped ? 'Equipped' : (owned ? 'Equip' : (isExclusive ? 'Ranked Reward' : `${item.price.toLocaleString()} Gold`))}
       </button>
     `;
     grid.appendChild(card);
@@ -4441,7 +4953,7 @@ function renderStore() {
       if (ownedList.includes(id)) {
         if (activeStoreTab === 'skins') { playerData.equippedSkin = id; previewSkinId = id; }
         else { playerData.equippedSuit = id; previewSuitId = id; }
-      } else if (playerData.coins >= item.price) {
+      } else if (!(item as any).exclusive && playerData.coins >= item.price) {
         playerData.coins -= item.price;
         ownedList.push(id);
         if (activeStoreTab === 'skins') { playerData.equippedSkin = id; previewSkinId = id; }
@@ -4781,24 +5293,58 @@ function resetBots() {
   });
 }
 
+// Strict safe lane spacing check: minimum bumper-to-bumper gap >= 18 units along Z
+function isLaneClearAtZ(selfIdx: number, lane: number, candidateZ: number, selfLenZ: number, extraPad = 18): boolean {
+  for (let j = 0; j < trafficPool.length; j++) {
+    if (j === selfIdx) continue;
+    const o = trafficPool[j];
+    if (!o.active) continue;
+    if (o.lane === lane || o.targetLane === lane) {
+      const minCenterDist = (selfLenZ + o.lengthZ) * 0.5 + extraPad;
+      if (Math.abs(o.trackDist - candidateZ) < minCenterDist) {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+function findSafeSpawnSlot(selfIdx: number, selfLenZ: number, baseZ: number): { lane: number; z: number } {
+  let z = baseZ;
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const startLane = Math.floor(Math.random() * 4);
+    for (let k = 0; k < 4; k++) {
+      const lane = (startLane + k) % 4;
+      if (isLaneClearAtZ(selfIdx, lane, z, selfLenZ, 18)) {
+        return { lane, z };
+      }
+    }
+    z += selfLenZ + 22;
+  }
+  return { lane: selfIdx % 4, z };
+}
+
 function resetTraffic() {
   for (let i = 0; i < trafficPool.length; i++) {
+    trafficPool[i].active = false;
+  }
+  for (let i = 0; i < trafficPool.length; i++) {
     const v = trafficPool[i];
-    const row = Math.floor(i / 2);
-    const laneOffset = (row * 3 + (i % 2) * 2) % 4;
-    v.lane = laneOffset;
-    v.targetLane = laneOffset;
+    const baseZ = 105 + Math.floor(i / 2) * 62 + (i % 2) * 28;
+    const slot = findSafeSpawnSlot(i, v.lengthZ, baseZ);
+    v.lane = slot.lane;
+    v.targetLane = slot.lane;
     v.x = LANE_CENTERS[v.lane];
-    v.trackDist = 95 + row * 56 + (i % 2) * 22;
+    v.trackDist = slot.z;
     v.relZ = -v.trackDist;
-    v.speed = (v.type === 'truck' ? 52 : 70 + ((i * 13) % 42)) / 3.6;
+    v.speed = (v.type === 'truck' ? 52 : 70 + ((i * 13) % 40)) / 3.6;
     v.nearMissed = false;
     v.hitCooldown = 0;
     v.active = true;
     v.indicatorDir = 0;
     v.indicatorTimer = 0;
     v.changingLane = false;
-    v.changeCooldown = 4 + (i % 6) * 2.0;
+    v.changeCooldown = 4 + (i % 5) * 2.2;
     v.indMatL.color.setHex(0x3b2a08);
     v.indMatR.color.setHex(0x3b2a08);
     v.indHaloL.visible = false;
@@ -4958,6 +5504,7 @@ function modalsClosed() {
     elVaultModal.classList.contains('hidden') &&
     elEventsModal.classList.contains('hidden') &&
     elRoomModal.classList.contains('hidden') &&
+    elRankedModal.classList.contains('hidden') &&
     elGarageModal.classList.contains('hidden') &&
     elLevelUpModal.classList.contains('hidden') &&
     elPauseModal.classList.contains('hidden')
@@ -4967,6 +5514,11 @@ function modalsClosed() {
 window.addEventListener('keydown', (e: KeyboardEvent) => {
   if (document.activeElement === elNameInput) return;
   const k = e.code;
+  if (k === 'F8') {
+    e.preventDefault();
+    toggleGlassTuner();
+    return;
+  }
   if (k === 'F9') {
     e.preventDefault();
     toggleRiderTuner();
@@ -4981,6 +5533,9 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
       closeStoreAndRevert();
     } else if (!elVaultModal.classList.contains('hidden')) {
       elVaultModal.classList.add('hidden');
+    } else if (!elRankedModal.classList.contains('hidden')) {
+      elRankedModal.classList.add('hidden');
+      syncProfileUI();
     } else if (game.paused) {
       resumeRace();
     } else if (game.phase === 'racing' || game.phase === 'countdown') {
@@ -5077,6 +5632,82 @@ document.getElementById('tuner-copy-btn')!.addEventListener('click', () => {
   }
   btn.textContent = 'Copied JSON!';
   window.setTimeout(() => { btn.textContent = 'Copy Exact Values'; }, 1600);
+});
+
+// Lightweight Dev F8 Windscreen-Only Glass Tuner (hidden by default)
+const elGlassPanel = document.getElementById('glass-tuner-panel')!;
+const elGlassColor = document.getElementById('glass-color') as HTMLInputElement;
+const elGlassOpacity = document.getElementById('glass-opacity') as HTMLInputElement;
+const elGlassRoughness = document.getElementById('glass-roughness') as HTMLInputElement;
+const elGlassValOpacity = document.getElementById('glass-val-opacity')!;
+const elGlassValRoughness = document.getElementById('glass-val-roughness')!;
+const elGlassTargets = document.getElementById('glass-targets-list')!;
+let glassTunerOpen = false;
+
+function applyGlassParamsToAllBikes() {
+  const col = elGlassColor.value;
+  const op = Number(elGlassOpacity.value);
+  const rough = Number(elGlassRoughness.value);
+  elGlassValOpacity.textContent = op.toFixed(2);
+  elGlassValRoughness.textContent = rough.toFixed(2);
+  [playerBike, ...botRacers.map((b) => b.bike)].forEach((bk) => {
+    if (!bk.windscreenMat) return;
+    bk.windscreenMat.color.set(col);
+    bk.windscreenMat.opacity = op;
+    bk.windscreenMat.roughness = rough;
+    bk.windscreenMat.transparent = true;
+    bk.windscreenMat.depthWrite = false;
+    bk.windscreenMat.needsUpdate = true;
+  });
+}
+
+function renderGlassTargetsList() {
+  elGlassTargets.innerHTML = '';
+  const cands = playerBike.glassCandidates;
+  if (!cands || cands.length === 0) {
+    elGlassTargets.innerHTML = '<div style="font-size:10px;color:#94a3b8;">Waiting for superbike.glb...</div>';
+    return;
+  }
+  cands.forEach((entry) => {
+    const lbl = document.createElement('label');
+    lbl.className = 'glass-target-item';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    cb.checked = entry.active;
+    cb.addEventListener('change', () => {
+      entry.active = cb.checked;
+      if (cb.checked && playerBike.windscreenMat) {
+        entry.mesh.material = playerBike.windscreenMat;
+        entry.mesh.castShadow = false;
+        entry.mesh.renderOrder = 3;
+      } else {
+        entry.mesh.material = entry.origMat;
+        entry.mesh.castShadow = true;
+      }
+    });
+    const span = document.createElement('span');
+    span.textContent = entry.label;
+    lbl.appendChild(cb);
+    lbl.appendChild(span);
+    elGlassTargets.appendChild(lbl);
+  });
+}
+
+function toggleGlassTuner(forceOpen?: boolean) {
+  glassTunerOpen = forceOpen !== undefined ? forceOpen : !glassTunerOpen;
+  elGlassPanel.classList.toggle('open', glassTunerOpen);
+  if (glassTunerOpen) renderGlassTargetsList();
+}
+
+elGlassColor.addEventListener('input', applyGlassParamsToAllBikes);
+elGlassOpacity.addEventListener('input', applyGlassParamsToAllBikes);
+elGlassRoughness.addEventListener('input', applyGlassParamsToAllBikes);
+document.getElementById('glass-close-btn')!.addEventListener('click', () => toggleGlassTuner(false));
+document.getElementById('glass-reset-btn')!.addEventListener('click', () => {
+  elGlassColor.value = '#0c1218';
+  elGlassOpacity.value = '0.24';
+  elGlassRoughness.value = '0.06';
+  applyGlassParamsToAllBikes();
 });
 
 // Emit bright orange-yellow metallic friction sparks scraping along the asphalt during crash skid
@@ -5677,6 +6308,33 @@ function updateSimulation(dt: number) {
       const v = trafficPool[i];
       if (!v.active) continue;
 
+      // Dynamic lane speed-matching: never clip or pass through slower trucks/cars ahead!
+      let maxAllowedSpeed = Infinity;
+      for (let j = 0; j < trafficPool.length; j++) {
+        if (j === i) continue;
+        const o = trafficPool[j];
+        if (!o.active) continue;
+        const samePath =
+          o.lane === v.lane ||
+          o.targetLane === v.lane ||
+          Math.abs(o.x - v.x) < Math.max(v.halfWidth, o.halfWidth) * 1.45;
+        if (!samePath) continue;
+        if (o.trackDist > v.trackDist) {
+          const bumperGap = (o.trackDist - v.trackDist) - (v.lengthZ + o.lengthZ) * 0.5;
+          if (bumperGap < 14) {
+            if (o.speed < maxAllowedSpeed) maxAllowedSpeed = o.speed;
+            if (bumperGap < 4.5) {
+              // Maintain strict minimum separation so cars never merge inside trucks
+              v.trackDist = o.trackDist - ((v.lengthZ + o.lengthZ) * 0.5 + 4.5);
+              v.speed = Math.min(v.speed, o.speed);
+            }
+          }
+        }
+      }
+      if (maxAllowedSpeed < Infinity && v.speed > maxAllowedSpeed) {
+        v.speed = THREE.MathUtils.damp(v.speed, maxAllowedSpeed, 6.0, dt);
+      }
+
       v.trackDist += v.speed * dt;
       v.relZ = game.distance - v.trackDist;
       if (v.hitCooldown > 0) v.hitCooldown -= dt;
@@ -5688,22 +6346,11 @@ function updateSimulation(dt: number) {
           v.changeCooldown = 6 + Math.random() * 7;
           const dir = Math.random() < 0.5 ? -1 : 1;
           const cand = v.lane + dir;
-          if (cand >= 0 && cand <= 3) {
-            let clear = true;
-            for (let j = 0; j < trafficPool.length; j++) {
-              if (j === i || !trafficPool[j].active) continue;
-              const o = trafficPool[j];
-              if ((o.lane === cand || o.targetLane === cand) && Math.abs(o.trackDist - v.trackDist) < 18) {
-                clear = false;
-                break;
-              }
-            }
-            if (clear) {
-              v.targetLane = cand;
-              v.indicatorDir = dir;
-              v.indicatorTimer = 0.9; // Blink before sliding over
-              v.changingLane = true;
-            }
+          if (cand >= 0 && cand <= 3 && isLaneClearAtZ(i, cand, v.trackDist, v.lengthZ, 18)) {
+            v.targetLane = cand;
+            v.indicatorDir = dir;
+            v.indicatorTimer = 0.9; // Blink before sliding over
+            v.changingLane = true;
           }
         }
       }
@@ -5743,21 +6390,15 @@ function updateSimulation(dt: number) {
 
       if (v.relZ > 32) {
         if (leadDist < game.totalRaceDistance - 380) {
-          const newLane = Math.floor(Math.random() * 4);
-          // Keep recycled traffic strictly well ahead of the player so it never spawns inside player's lane
-          let spawnTrack = Math.max(game.distance + 460, leadDist + 260) + Math.random() * 180;
-          for (let j = 0; j < trafficPool.length; j++) {
-            if (j === i || !trafficPool[j].active) continue;
-            if (trafficPool[j].lane === newLane && Math.abs(trafficPool[j].trackDist - spawnTrack) < 30) {
-              spawnTrack += 38;
-            }
-          }
-          v.lane = newLane;
-          v.targetLane = newLane;
-          v.x = LANE_CENTERS[newLane];
-          v.trackDist = spawnTrack;
+          // Strict safe spawn spacing across lanes: min gap >= (lenA + lenB) * 0.5 + 18
+          const baseZ = Math.max(game.distance + 420, leadDist + 220) + Math.random() * 140;
+          const slot = findSafeSpawnSlot(i, v.lengthZ, baseZ);
+          v.lane = slot.lane;
+          v.targetLane = slot.lane;
+          v.x = LANE_CENTERS[slot.lane];
+          v.trackDist = slot.z;
           v.relZ = game.distance - v.trackDist;
-          v.speed = (v.type === 'truck' ? 50 + Math.random() * 18 : 68 + Math.random() * 46) / 3.6;
+          v.speed = (v.type === 'truck' ? 50 + Math.random() * 16 : 68 + Math.random() * 44) / 3.6;
           v.nearMissed = false;
           v.hitCooldown = 0;
           v.changingLane = false;
@@ -6100,12 +6741,12 @@ function updateSimulation(dt: number) {
     s.mesh.position.z += s.vz * dt;
   }
 
-  // Dynamic 3D Chase Camera (lateral spring lag + ±4° horizon roll + 60° -> 76° dynamic speed FOV!)
+  // Closer, tightly-locked 3D Chase Camera (zero side-swing lag + 58° -> 72° dynamic speed FOV!)
   const speedRatio = THREE.MathUtils.clamp(game.speed / bikeStats.baseMaxSpeed, 0, 1);
-  const boostFovPunch = isBoosting ? 3.5 : 0;
+  const boostFovPunch = isBoosting ? 3.0 : 0;
   const inCockpit = game.cameraMode === 'cockpit';
-  const targetFov = inCockpit ? (64 + speedRatio * 14 + boostFovPunch) : (60 + speedRatio * 16 + boostFovPunch);
-  camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 5.5, dt);
+  const targetFov = inCockpit ? (62 + speedRatio * 12 + boostFovPunch) : (58 + speedRatio * 14 + boostFovPunch);
+  camera.fov = THREE.MathUtils.damp(camera.fov, targetFov, 6.0, dt);
   camera.updateProjectionMatrix();
 
   // Completely HIDE player's entire rider mesh in 1st-person view so helmet/head NEVER blocks the road!
@@ -6126,11 +6767,11 @@ function updateSimulation(dt: number) {
     playerBike.leanGroup.localToWorld(_vec3A);
     camera.position.copy(_vec3A);
   } else {
-    // Smooth lateral spring lag swinging behind the leaning bike
-    const camLagX = game.playerX * 0.78 - game.leanAngle * 0.45;
-    camera.position.x = THREE.MathUtils.damp(camera.position.x, camLagX, 5.2, dt);
-    camera.position.y = THREE.MathUtils.damp(camera.position.y, 2.22 - speedRatio * 0.22 + game.suspOffsetY * 0.3, 6.5, dt);
-    camera.position.z = THREE.MathUtils.damp(camera.position.z, 4.95 - speedRatio * 0.55, 6.0, dt);
+    // Tightly lock camera directly behind rider's back (zero sluggish side-swing drift!)
+    // Closer & slightly lower framing (~28% closer Z) for immersive Kawasaki Ninja H2 presence
+    camera.position.x = THREE.MathUtils.damp(camera.position.x, game.playerX, 32, dt);
+    camera.position.y = THREE.MathUtils.damp(camera.position.y, 1.72 - speedRatio * 0.14 + game.suspOffsetY * 0.25, 10, dt);
+    camera.position.z = THREE.MathUtils.damp(camera.position.z, 3.55 - speedRatio * 0.35, 8.5, dt);
   }
 
   if (game.shakeTrauma > 0) {
@@ -6148,18 +6789,24 @@ function updateSimulation(dt: number) {
     camera.lookAt(_vec3A);
     camera.rotateZ(-game.leanAngle * 0.42);
   } else {
-    // Subtle horizon roll (±4° = ±0.07 rad) smoothly into turns
-    const targetCamRoll = THREE.MathUtils.clamp(-game.leanAngle * 0.135, -0.07, 0.07);
-    game.camRoll = THREE.MathUtils.damp(game.camRoll, targetCamRoll, 6.0, dt);
-    _vec3A.set(game.playerX * 0.88 + lookCurveX * 0.8, 1.15 + game.pitchAngle * 0.45, -18);
+    // Keep lookAt centered straight ahead down the rider's spine with subtle horizon roll into turns
+    const targetCamRoll = THREE.MathUtils.clamp(-game.leanAngle * 0.115, -0.06, 0.06);
+    game.camRoll = THREE.MathUtils.damp(game.camRoll, targetCamRoll, 7.5, dt);
+    _vec3A.set(game.playerX + lookCurveX * 0.55, 1.12 + game.pitchAngle * 0.35, -18);
     camera.lookAt(_vec3A);
     camera.rotateZ(game.camRoll);
   }
 
   drawSpeedLines(speedRatio, isBoosting);
-  updateHud(bikeStats);
+  // Throttle DOM/HUD updates to ~16 Hz (60ms) to keep render loop silky-smooth at 60 FPS
+  hudAccum += dt;
+  if (hudAccum >= 0.06) {
+    hudAccum = 0;
+    updateHud(bikeStats);
+  }
 }
 
+let hudAccum = 0;
 function updateHud(bikeStats: any) {
   const kmh = Math.round(game.speed * 3.6);
   elSpeed.textContent = String(kmh);
@@ -6308,7 +6955,7 @@ window.addEventListener('resize', () => {
   camera.aspect = window.innerWidth / window.innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(window.innerWidth, window.innerHeight);
-  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 2));
+  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
   resizeSpeedLinesCanvas();
 });
 

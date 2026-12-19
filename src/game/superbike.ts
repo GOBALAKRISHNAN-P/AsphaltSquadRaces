@@ -48,6 +48,14 @@ export interface RacerRig {
   headGroup: THREE.Group;
 }
 
+export interface GlassCandidateEntry {
+  id: string;
+  label: string;
+  mesh: THREE.Mesh;
+  origMat: THREE.Material;
+  active: boolean;
+}
+
 export interface BuiltBike {
   root: THREE.Group;
   leanGroup: THREE.Group;
@@ -60,8 +68,8 @@ export interface BuiltBike {
   frontWheelSpinNodes: THREE.Object3D[];
   rearWheelFallback: THREE.Object3D;
   frontWheelFallback: THREE.Object3D;
-  bodyFairingMat: THREE.MeshPhysicalMaterial;
-  fairingMat: THREE.MeshPhysicalMaterial;
+  bodyFairingMat: THREE.MeshStandardMaterial;
+  fairingMat: THREE.MeshStandardMaterial;
   rimMat: THREE.MeshStandardMaterial;
   neonMat: THREE.MeshStandardMaterial;
   jacketMat: THREE.MeshStandardMaterial;
@@ -74,6 +82,11 @@ export interface BuiltBike {
   headlightSpot: THREE.SpotLight | null;
   headlightSpots: THREE.SpotLight[];
   nitroFlames: THREE.Mesh[];
+  windscreenMat: THREE.MeshPhysicalMaterial | null;
+  glassCandidates: GlassCandidateEntry[];
+  glbFairingMats: Array<{ mat: THREE.MeshStandardMaterial; origColor: THREE.Color; origMetalness: number; origRoughness: number }>;
+  glbInitialTintColor: number | null;
+  setFairingTint: (hexColor: number | null) => void;
   usingGlb: boolean;
   cockpitAnchorLocal: THREE.Vector3;
   cockpitLookLocal: THREE.Vector3;
@@ -90,6 +103,7 @@ export interface BuildBikeOptions {
   accentColor: number;
   labelText?: string;
   labelColor?: string;
+  preserveOriginalGlb?: boolean;
   hasLights: boolean;
   shadowTexture: THREE.Texture;
   glowRedTex: THREE.Texture;
@@ -98,33 +112,31 @@ export interface BuildBikeOptions {
   makeGlowSprite: (tex: THREE.Texture, colorHex: number, baseOpacity: number) => THREE.Sprite;
 }
 
-const TARGET_BIKE_LENGTH = 2.28;
+const TARGET_BIKE_LENGTH = 2.15;
 
-// Exact GLB material buckets verified from public/models/superbike.glb
-const TIRE_MATERIALS = new Set(['Vt_Liu.005']);
-const ACCENT_FAIRING_MATERIALS = new Set(['Vt_Liu.006']);
-const OUTER_BODY_FAIRING_MATERIALS = new Set(['Vt_Liu.011', 'Vt_Liu.016']);
-const RIM_MATERIALS = new Set(['Material.001', 'Material.002']);
-const BRAKE_ROTOR_MATERIALS = new Set(['Vt_Liu.009']);
-const CHAIN_MATERIALS = new Set(['Vt_Liu.013']);
-const EXHAUST_TITANIUM_MATERIALS = new Set(['Vt_Liu.002', 'Vt_Liu']);
-const FORK_MATERIALS = new Set(['Vt_Liu.007']);
-const CHROME_MIRROR_MATERIALS = new Set(['Vt_Liu.021', 'material_0']);
-const GUNMETAL_MATERIALS = new Set([
-  'Vt_Liu.001',
-  'Vt_Liu.003',
-  'Vt_Liu.010',
+// Verified material names on the new Kawasaki Ninja H2 superbike.glb for optional subtle fairing tinting only
+const TINTABLE_FAIRING_MATERIALS = new Set([
+  'Vt_Liu.011',
+  'Vt_Liu.016',
   'Vt_Liu.012',
-  'Vt_Liu.015',
+  'Vt_Liu.010',
   'Vt_Liu.017',
-  'Vt_Liu.018',
-  'Vt_Liu.019',
-  'Vt_Liu.020',
 ]);
 
-// Front / Rear wheel spinning node names inside superbike.glb
-const FRONT_WHEEL_NODE_NAMES = new Set(['Mesh_0009.rip_15', 'Mesh_0006.rip_17', 'Mesh_0014.rip_11']);
-const REAR_WHEEL_NODE_NAMES = new Set(['Mesh_0010.rip_13', 'Mesh_0007.rip_19']);
+// Tiny stray origin helper quads present in the exported GLB
+const HIDDEN_HELPER_PREFIXES = ['Mesh_0153.rip__0', 'Mesh_0162.rip__0'];
+const WINDSCREEN_PREFIX = 'Mesh_0016.rip';
+
+// Front / Rear wheel spinning node prefixes inside superbike.glb
+const FRONT_WHEEL_PREFIXES = ['Mesh_0009.rip', 'Mesh_0006.rip', 'Mesh_0014.rip'];
+const REAR_WHEEL_PREFIXES = ['Mesh_0010.rip', 'Mesh_0007.rip'];
+
+function hasAnyPrefix(name: string, prefixes: string[]): boolean {
+  for (let i = 0; i < prefixes.length; i++) {
+    if (name.startsWith(prefixes[i])) return true;
+  }
+  return false;
+}
 
 // Helper to create crisp nameplate sprite above AI bots
 function createNameplateSprite(text: string, hexColor: string): THREE.Sprite {
@@ -483,164 +495,144 @@ export function loadSuperbikeTemplate(): Promise<THREE.Group> {
  * brushed titanium exhaust, gold anodized forks, machined brake rotors, and spinning wheel nodes.
  */
 /**
- * Replaces EVERY mesh's material inside superbike.glb using its exact NORMALIZED THREE.Box3
- * position & size relative to the bike (killing any silver/chrome/grey texture look completely!).
- * - Wheels / Tires (lowest front/rear meshes near y=0): matte jet-black #111111
- * - Windscreen (top-front angled glass mesh): transparent tinted glass opacity 0.18
- * - Lower Engine / Exhaust / Forks (central-lower mechanical meshes): dark gunmetal #1b1f26
- * - ALL Remaining Outer Fairing / Tank / Tail / Frame meshes: glossy MeshPhysicalMaterial
- *   (no map, no metalnessMap, vertexColors: false, envMapIntensity: 0.65, clearcoat: 1.0)
+ * Clones the loaded Kawasaki Ninja H2 superbike.glb preserving 100% of its authentic
+ * original PBR materials, colors, black fairings, green trellis frame, and matte tires.
+ * - Ensures SRGBColorSpace on any embedded diffuse/emissive textures
+ * - Sets balanced envMapIntensity (~0.78) so glossy black & green pop without washing out
+ * - Makes ONLY the windscreen mesh (Mesh_0016.rip) subtly clear transparent for 1st-person view
+ * - Tracks tintable main fairing materials so non-default Store skins & AI bots can apply
+ *   a subtle color tint without touching tires, engine, green frame, or glass.
  */
 function instantiateGlbIntoBike(
   template: THREE.Group,
   bike: BuiltBike
-): { frontSpin: THREE.Object3D[]; rearSpin: THREE.Object3D[] } {
+): {
+  frontSpin: THREE.Object3D[];
+  rearSpin: THREE.Object3D[];
+  fairingMats: Array<{ mat: THREE.MeshStandardMaterial; origColor: THREE.Color; origMetalness: number; origRoughness: number }>;
+} {
   const clone = template.clone(true);
   clone.updateMatrixWorld(true);
 
-  const bikeBox = new THREE.Box3().setFromObject(clone);
-  const bikeSize = new THREE.Vector3();
-  bikeBox.getSize(bikeSize);
-  const minY = bikeBox.min.y;
-  const maxH = Math.max(bikeSize.y, 0.01);
-
   const frontSpin: THREE.Object3D[] = [];
   const rearSpin: THREE.Object3D[] = [];
-  const tempBox = new THREE.Box3();
-  const tempCenter = new THREE.Vector3();
+  const fairingMats: Array<{ mat: THREE.MeshStandardMaterial; origColor: THREE.Color; origMetalness: number; origRoughness: number }> = [];
+  const glassCandidates: GlassCandidateEntry[] = [];
+  const clonedMatCache = new Map<THREE.Material, THREE.Material>();
 
-  // Shared clean non-chrome replacement materials for non-painted mechanical parts
-  const tireMat = new THREE.MeshStandardMaterial({
-    color: 0x111111,
-    roughness: 0.85,
-    metalness: 0.05,
-    map: null,
-    metalnessMap: null,
-    vertexColors: false,
-  });
-  const gunmetalMat = new THREE.MeshStandardMaterial({
-    color: 0x1b1f26,
-    roughness: 0.4,
-    metalness: 0.55,
-    map: null,
-    metalnessMap: null,
-    envMapIntensity: 0.45,
-    vertexColors: false,
-  });
+  // Brand-new realistic dark-tinted clear motorcycle glass for ONLY the windscreen mesh
   const windscreenMat = new THREE.MeshPhysicalMaterial({
-    color: 0x101820,
+    color: '#0c1218',
     transparent: true,
-    opacity: 0.18,
-    roughness: 0.05,
-    metalness: 0.08,
+    opacity: 0.24,
+    roughness: 0.06,
+    metalness: 0.1,
     clearcoat: 1.0,
     depthWrite: false,
     side: THREE.DoubleSide,
-    map: null,
-    vertexColors: false,
   });
 
-  // Update body/fairing material guarantees (NO chrome washout, NO maps, NO vertex colors)
-  bike.bodyFairingMat.roughness = 0.22;
-  bike.bodyFairingMat.metalness = 0.25;
-  bike.bodyFairingMat.clearcoat = 1.0;
-  bike.bodyFairingMat.clearcoatRoughness = 0.08;
-  bike.bodyFairingMat.envMapIntensity = 0.65;
-  bike.bodyFairingMat.map = null;
-  bike.bodyFairingMat.metalnessMap = null;
-  bike.bodyFairingMat.vertexColors = false;
-  bike.bodyFairingMat.needsUpdate = true;
-
-  bike.fairingMat.roughness = 0.22;
-  bike.fairingMat.metalness = 0.25;
-  bike.fairingMat.clearcoat = 1.0;
-  bike.fairingMat.clearcoatRoughness = 0.08;
-  bike.fairingMat.envMapIntensity = 0.65;
-  bike.fairingMat.map = null;
-  bike.fairingMat.metalnessMap = null;
-  bike.fairingMat.vertexColors = false;
-  bike.fairingMat.needsUpdate = true;
+  const cloneOriginalMaterial = (src: THREE.Material): THREE.Material => {
+    const existing = clonedMatCache.get(src);
+    if (existing) return existing;
+    const mat = src.clone();
+    const std = mat as THREE.MeshStandardMaterial;
+    if (std.isMeshStandardMaterial || (std as THREE.MeshPhysicalMaterial).isMeshPhysicalMaterial) {
+      if (std.map) {
+        std.map.colorSpace = THREE.SRGBColorSpace;
+        std.map.needsUpdate = true;
+      }
+      if (std.emissiveMap) {
+        std.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+        std.emissiveMap.needsUpdate = true;
+      }
+      std.envMapIntensity = 0.78;
+      std.needsUpdate = true;
+    }
+    clonedMatCache.set(src, mat);
+    return mat;
+  };
 
   clone.traverse((obj) => {
-    if (FRONT_WHEEL_NODE_NAMES.has(obj.name)) frontSpin.push(obj);
-    if (REAR_WHEEL_NODE_NAMES.has(obj.name)) rearSpin.push(obj);
+    const objName = obj.name || '';
+    const parentName = obj.parent?.name || '';
+
+    if (hasAnyPrefix(objName, FRONT_WHEEL_PREFIXES)) frontSpin.push(obj);
+    if (hasAnyPrefix(objName, REAR_WHEEL_PREFIXES)) rearSpin.push(obj);
 
     if (!(obj as THREE.Mesh).isMesh) return;
     const mesh = obj as THREE.Mesh;
     mesh.castShadow = true;
     mesh.receiveShadow = true;
 
-    const rawMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
-    const matName = rawMat?.name || '';
-    const nodeName = mesh.name || '';
-
-    // Hide tiny stray helper triangles near origin
-    if (nodeName === 'Object_4' || nodeName === 'Object_6') {
+    // Hide tiny stray origin helper quads
+    if (hasAnyPrefix(objName, HIDDEN_HELPER_PREFIXES) || hasAnyPrefix(parentName, HIDDEN_HELPER_PREFIXES)) {
       mesh.visible = false;
       return;
     }
 
-    // Measure mesh bounding box relative to normalized bike
-    tempBox.setFromObject(mesh);
-    tempBox.getCenter(tempCenter);
-    const relMinY = (tempBox.min.y - minY) / maxH;
-    const relMaxY = (tempBox.max.y - minY) / maxH;
-    const relCenterZ = tempCenter.z;
+    // Clone original GLB PBR material(s) per bike instance so tinting never mutates the shared template
+    const origMat = Array.isArray(mesh.material) ? mesh.material[0] : mesh.material;
+    if (!origMat) return;
+    const matName = origMat.name || '';
 
-    // 1. Taillight (rear-most bright accent mesh)
-    if (nodeName === 'Object_10' || (relCenterZ > 0.86 && relMinY > 0.65 && relMaxY < 0.78)) {
-      bike.tailLightMat.map = null;
-      bike.tailLightMat.needsUpdate = true;
-      mesh.material = bike.tailLightMat;
-      return;
-    }
-
-    // 2. Windscreen (top-front angled glass mesh)
-    if (nodeName === 'Object_12' || (relMinY >= 0.88 && relMaxY >= 0.96 && relCenterZ <= -0.40 && relCenterZ >= -0.68)) {
-      mesh.material = windscreenMat.clone();
+    // Windscreen ONLY: replace with brand-new dark-tinted clear motorcycle glass MeshPhysicalMaterial
+    if (objName.startsWith(WINDSCREEN_PREFIX) || parentName.startsWith(WINDSCREEN_PREFIX)) {
+      const savedOrigMat = cloneOriginalMaterial(origMat);
+      mesh.material = windscreenMat;
       mesh.castShadow = false;
       mesh.renderOrder = 3;
+      glassCandidates.push({
+        id: objName || WINDSCREEN_PREFIX,
+        label: 'Upper Windscreen (Mesh_0016)',
+        mesh,
+        origMat: savedOrigMat,
+        active: true,
+      });
       return;
     }
 
-    // 3. Wheels / Tires (front-most & rear-most lowest meshes near y = 0)
-    const isWheelOrTire =
-      TIRE_MATERIALS.has(matName) ||
-      RIM_MATERIALS.has(matName) ||
-      (relMinY <= 0.12 && relMaxY <= 0.62 && Math.abs(relCenterZ) >= 0.50);
-    if (isWheelOrTire) {
-      mesh.material = tireMat.clone();
-      return;
+    if (Array.isArray(mesh.material)) {
+      mesh.material = mesh.material.map(cloneOriginalMaterial);
+    } else {
+      mesh.material = cloneOriginalMaterial(origMat);
     }
 
-    // 4. Accent Fairing Panels (Kawasaki Neon Green #00e639 on default H2R / Store skin accent!)
-    if (ACCENT_FAIRING_MATERIALS.has(matName)) {
-      mesh.material = bike.fairingMat;
-      return;
+    // Track optional neighbor front/white meshes for lightweight F8 Glass Tuner (100% untouched by default!)
+    const isNeighborGlassCandidate =
+      objName.startsWith('Mesh_0039.rip__0') ||
+      (objName.startsWith('Mesh_0166.rip') && matName === 'Vt_Liu.015') ||
+      (objName.startsWith('Mesh_0123.rip') && matName === 'Vt_Liu.015');
+    if (isNeighborGlassCandidate) {
+      const entryLabel = objName.startsWith('Mesh_0039.rip__0')
+        ? 'Nose Center Lens (Mesh_0039)'
+        : objName.startsWith('Mesh_0166.rip')
+          ? 'Front Visor Strip (Mesh_0166.015)'
+          : 'Upper Trim (Mesh_0123.015)';
+      glassCandidates.push({
+        id: objName,
+        label: entryLabel,
+        mesh,
+        origMat: mesh.material as THREE.Material,
+        active: false,
+      });
     }
 
-    // 5. Lower Engine / Exhaust / Forks / Discs / Chain (central-lower mechanical meshes)
-    const isLowerMech =
-      relMaxY <= 0.63 &&
-      relMinY >= 0.10 &&
-      (BRAKE_ROTOR_MATERIALS.has(matName) ||
-        CHAIN_MATERIALS.has(matName) ||
-        EXHAUST_TITANIUM_MATERIALS.has(matName) ||
-        FORK_MATERIALS.has(matName) ||
-        Math.abs(relCenterZ) <= 0.82);
-    if (isLowerMech) {
-      mesh.material = gunmetalMat.clone();
-      return;
+    // Register main fairing/body meshes for optional subtle Store/AI tinting
+    const activeMat = (Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.MeshStandardMaterial;
+    if (
+      activeMat &&
+      activeMat.isMeshStandardMaterial &&
+      TINTABLE_FAIRING_MATERIALS.has(matName) &&
+      !fairingMats.some((entry) => entry.mat === activeMat)
+    ) {
+      fairingMats.push({
+        mat: activeMat,
+        origColor: activeMat.color.clone(),
+        origMetalness: activeMat.metalness,
+        origRoughness: activeMat.roughness,
+      });
     }
-
-    // 6. Upper Mirror Stalks / Dash Trim (kill blinding silver/chrome!)
-    if (CHROME_MIRROR_MATERIALS.has(matName) || (relMinY >= 0.78 && relCenterZ <= -0.62 && tempBox.max.y - tempBox.min.y < 0.14)) {
-      mesh.material = gunmetalMat.clone();
-      return;
-    }
-
-    // 7. ALL Remaining Outer Fairing / Tank / Tail / Frame Meshes -> Guaranteed glossy painted body!
-    mesh.material = bike.bodyFairingMat;
   });
 
   // Swap out procedural fallback visuals, keep lights/flames/rider/shadow intact
@@ -649,7 +641,13 @@ function instantiateGlbIntoBike(
   }
   bike.modelContainer.add(clone);
   bike.usingGlb = true;
-  return { frontSpin, rearSpin };
+  bike.windscreenMat = windscreenMat;
+  bike.glassCandidates = glassCandidates;
+  bike.glbFairingMats = fairingMats;
+  if (bike.glbInitialTintColor !== null) {
+    bike.setFairingTint(bike.glbInitialTintColor);
+  }
+  return { frontSpin, rearSpin, fairingMats };
 }
 
 /**
@@ -679,32 +677,22 @@ export function buildSportsBike(opts: BuildBikeOptions): BuiltBike {
   const modelContainer = new THREE.Group();
   leanGroup.add(modelContainer);
 
-  // Core shared PBR materials (updated live by Store/Vault skins & suits)
-  const tireMat = new THREE.MeshStandardMaterial({ color: 0x0d0d0d, roughness: 0.85, metalness: 0.05 });
-  const rimMat = new THREE.MeshStandardMaterial({ color: opts.rimColor || 0x1a1d22, roughness: 0.24, metalness: 0.88 });
-  const frameMat = new THREE.MeshStandardMaterial({ color: 0x1a1d22, roughness: 0.35, metalness: 0.7 });
+  // Core shared PBR materials (used by procedural fallback; original GLB stays untouched unless tinted!)
+  const tireMat = new THREE.MeshStandardMaterial({ color: 0x0d0e10, roughness: 0.9, metalness: 0.0 });
+  const rimMat = new THREE.MeshStandardMaterial({ color: opts.rimColor || 0x1a1d22, roughness: 0.28, metalness: 0.65 });
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x1e2229, roughness: 0.42, metalness: 0.45 });
   const chromeMat = new THREE.MeshStandardMaterial({ color: 0xdbe2eb, roughness: 0.16, metalness: 0.94 });
-  const bodyFairingMat = new THREE.MeshPhysicalMaterial({
-    color: opts.bodyColor ?? 0x12151a,
-    roughness: 0.22,
+  const bodyFairingMat = new THREE.MeshStandardMaterial({
+    color: opts.bodyColor ?? 0x14181f,
+    roughness: 0.24,
     metalness: 0.25,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
-    envMapIntensity: 0.65,
-    map: null,
-    metalnessMap: null,
-    vertexColors: false,
+    envMapIntensity: 0.78,
   });
-  const fairingMat = new THREE.MeshPhysicalMaterial({
+  const fairingMat = new THREE.MeshStandardMaterial({
     color: opts.fairingColor,
-    roughness: 0.22,
+    roughness: 0.24,
     metalness: 0.25,
-    clearcoat: 1.0,
-    clearcoatRoughness: 0.08,
-    envMapIntensity: 0.65,
-    map: null,
-    metalnessMap: null,
-    vertexColors: false,
+    envMapIntensity: 0.78,
   });
   const neonMat = new THREE.MeshStandardMaterial({
     color: opts.neonColor ?? 0x00e639,
@@ -904,10 +892,33 @@ export function buildSportsBike(opts: BuildBikeOptions): BuiltBike {
     headlightSpot,
     headlightSpots,
     nitroFlames,
+    windscreenMat: null,
+    glassCandidates: [],
+    glbFairingMats: [],
+    glbInitialTintColor: opts.preserveOriginalGlb ? null : opts.fairingColor,
+    setFairingTint(hexColor: number | null) {
+      built.glbInitialTintColor = hexColor;
+      const tintColor = hexColor !== null ? new THREE.Color(hexColor) : null;
+      built.glbFairingMats.forEach((entry) => {
+        if (tintColor === null) {
+          // Restore 100% original Kawasaki Ninja H2 GLB PBR color/finish
+          entry.mat.color.copy(entry.origColor);
+          entry.mat.metalness = entry.origMetalness;
+          entry.mat.roughness = entry.origRoughness;
+        } else {
+          // Apply subtle rich color tint over main fairings while keeping dark metallic depth
+          entry.mat.color.copy(entry.origColor).lerp(tintColor, 0.62);
+          entry.mat.metalness = Math.max(entry.origMetalness, 0.35);
+          entry.mat.roughness = 0.26;
+        }
+        entry.mat.envMapIntensity = 0.78;
+        entry.mat.needsUpdate = true;
+      });
+    },
     usingGlb: false,
     // Slightly higher & forward behind the clear tinted windscreen so highway & oncoming cars are 100% visible!
-    cockpitAnchorLocal: new THREE.Vector3(0, 1.33, -0.34),
-    cockpitLookLocal: new THREE.Vector3(0, 1.08, -32),
+    cockpitAnchorLocal: new THREE.Vector3(0, 1.30, -0.32),
+    cockpitLookLocal: new THREE.Vector3(0, 1.06, -32),
     applyGlbModel(template: THREE.Group) {
       try {
         const { frontSpin, rearSpin } = instantiateGlbIntoBike(template, built);
