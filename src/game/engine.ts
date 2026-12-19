@@ -8,9 +8,63 @@ import { buildInviteUrl, generateRoomCode, makeLocalPlayerId, normalizeRoomCode,
 
 let initialized = false;
 
-export function initAsphaltSquadRaces(): void {
-  if (initialized) return;
+export function initAsphaltSquadRaces(): () => void {
+  if (initialized) return () => {};
   initialized = true;
+
+  const cleanupCtrl = new AbortController();
+  const winSig = { signal: cleanupCtrl.signal };
+  let disposed = false;
+
+  // ===== GOAT GAMING — Ghostly Studio Splash Preloader Controller (THREE.DefaultLoadingManager) =====
+  const elGoatSplash = document.getElementById('goat-splash');
+  const elGoatFill = document.getElementById('goat-progress-fill');
+  const elGoatPct = document.getElementById('goat-progress-pct');
+  const elGoatStatus = document.getElementById('goat-status-text');
+  const splashStartMs = performance.now();
+  let splashDismissed = false;
+  let splashMaxPct = 8;
+
+  const setSplashProgress = (pct: number, status?: string) => {
+    splashMaxPct = Math.max(splashMaxPct, Math.min(100, Math.round(pct)));
+    if (elGoatFill) elGoatFill.style.width = `${splashMaxPct}%`;
+    if (elGoatPct) elGoatPct.textContent = `${splashMaxPct}%`;
+    if (status && elGoatStatus) elGoatStatus.textContent = status;
+  };
+
+  const dismissGoatSplash = () => {
+    if (splashDismissed || !elGoatSplash) return;
+    splashDismissed = true;
+    setSplashProgress(100, 'ENTERING GARAGE...');
+    const elapsed = performance.now() - splashStartMs;
+    const minWait = Math.max(0, 4500 - elapsed); // Hold ~4.5s so the ghostly GOAT GAMING intro shines cleanly
+    window.setTimeout(() => {
+      if (disposed) return;
+      elGoatSplash.classList.add('dissolve');
+      window.setTimeout(() => {
+        elGoatSplash.classList.add('gone');
+      }, 1250);
+    }, minWait);
+  };
+
+  THREE.DefaultLoadingManager.onStart = (_url, loaded, total) => {
+    setSplashProgress(Math.max(12, (loaded / Math.max(1, total)) * 88), 'LOADING 3D ASSETS...');
+  };
+  THREE.DefaultLoadingManager.onProgress = (url, loaded, total) => {
+    const pct = Math.max(15, (loaded / Math.max(1, total)) * 96);
+    const shortName = url.split('/').pop()?.toUpperCase() || 'ASSETS';
+    setSplashProgress(pct, `LOADING ${shortName}...`);
+  };
+  THREE.DefaultLoadingManager.onLoad = () => {
+    dismissGoatSplash();
+  };
+  THREE.DefaultLoadingManager.onError = () => {
+    // Never hang splash if an optional texture or model fails
+    setSplashProgress(Math.min(95, splashMaxPct + 8));
+  };
+  // Safe fallback timeout so splash NEVER hangs regardless of network speed
+  window.setTimeout(dismissGoatSplash, 7500);
+  setSplashProgress(12, 'INITIALIZING 3D ENGINE...');
 // =========================================================================
 // 1. CONSTANTS & GAME CONFIG
 // =========================================================================
@@ -1347,6 +1401,33 @@ try {
       asphaltMat.needsUpdate = true;
     }
   );
+  // Load Poly Haven tiled ground textures (grass_color & sand_color) ONCE at startup
+  loadFirstExistingTex(
+    texLoader,
+    ['/textures/grass_color.jpg.jpg', '/textures/grass_color.jpg'],
+    true,
+    (tex) => {
+      tex.repeat.set(92, 96);
+      biomeTerrainTextures.nature = tex;
+      if (game.activeBiome === 'nature' || game.phase === 'lobby') {
+        terrainMat.map = tex;
+        terrainMat.needsUpdate = true;
+      }
+    }
+  );
+  loadFirstExistingTex(
+    texLoader,
+    ['/textures/sand_color.jpg.jpg', '/textures/sand_color.jpg'],
+    true,
+    (tex) => {
+      tex.repeat.set(82, 86);
+      biomeTerrainTextures.desert = tex;
+      if (game.activeBiome === 'desert') {
+        terrainMat.map = tex;
+        terrainMat.needsUpdate = true;
+      }
+    }
+  );
 } catch {
   // Keep procedural asphalt texture fallback cleanly
 }
@@ -1382,6 +1463,25 @@ const edgeLinesData = [-7.35, -0.14, 0.14, 7.35].map((xPos, idx) => {
   return { geo, baseX };
 });
 
+// Gravel / dirt highway shoulders flanking both sides of asphalt (following curve cleanly!)
+const shoulderMat = new THREE.MeshStandardMaterial({
+  color: 0x5c5346,
+  roughness: 0.96,
+  metalness: 0.0,
+});
+const shoulderLinesData = [-10.2, 10.2].map((sx) => {
+  const geo = new THREE.PlaneGeometry(3.6, ROAD_LEN, 1, ROAD_SEGS_Z);
+  geo.rotateX(-Math.PI / 2);
+  const baseX = new Float32Array(geo.attributes.position.count);
+  for (let i = 0; i < baseX.length; i++) {
+    baseX[i] = geo.attributes.position.getX(i) + sx;
+  }
+  const mesh = new THREE.Mesh(geo, shoulderMat);
+  mesh.position.set(0, -0.015, ROAD_CENTER_Z);
+  highwayWorldGroup.add(mesh);
+  return { geo, baseX };
+});
+
 function updateCurvedRoadGeometry(curveVal: number) {
   const aPos = asphaltGeo.attributes.position;
   for (let i = 0; i < aPos.count; i++) {
@@ -1389,6 +1489,15 @@ function updateCurvedRoadGeometry(curveVal: number) {
     aPos.setX(i, asphaltBaseX[i] + getRoadCurveOffset(worldZ, curveVal));
   }
   aPos.needsUpdate = true;
+  for (let s = 0; s < shoulderLinesData.length; s++) {
+    const sd = shoulderLinesData[s];
+    const sp = sd.geo.attributes.position;
+    for (let i = 0; i < sp.count; i++) {
+      const worldZ = sp.getZ(i) + ROAD_CENTER_Z;
+      sp.setX(i, sd.baseX[i] + getRoadCurveOffset(worldZ, curveVal));
+    }
+    sp.needsUpdate = true;
+  }
   for (let e = 0; e < edgeLinesData.length; e++) {
     const d = edgeLinesData[e];
     const pos = d.geo.attributes.position;
@@ -1400,30 +1509,83 @@ function updateCurvedRoadGeometry(curveVal: number) {
   }
 }
 
-// Distant layered green foothills + rugged earthy brown/slate rocky mountain peaks
+// Helper: rugged sculpted vertex-displaced 3D mountain geometry with rock/snow/sand vertex color gradient!
+function createSculptedMountainGeo(
+  radius: number,
+  height: number,
+  radialSegs: number,
+  heightSegs: number,
+  seed: number,
+  bottomHex: number,
+  midHex: number,
+  topHex: number
+): THREE.BufferGeometry {
+  const geo = new THREE.ConeGeometry(radius, height, radialSegs, heightSegs);
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const cBot = new THREE.Color(bottomHex);
+  const cMid = new THREE.Color(midHex);
+  const cTop = new THREE.Color(topHex);
+  const cOut = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const y = pos.getY(i);
+    const z = pos.getZ(i);
+    const hNorm = THREE.MathUtils.clamp((y + height * 0.5) / height, 0, 1);
+
+    // Deterministic rugged crag & ridge displacement (strongest along flanks, tapering at summit)
+    const angle = Math.atan2(z, x);
+    const ridge = Math.sin(angle * 3 + seed) * 0.22 + Math.cos(angle * 5 - seed * 1.3 + hNorm * 4.2) * 0.14;
+    const flankScale = (1 - hNorm) * ridge + 1;
+    const dy = (1 - Math.abs(hNorm - 0.5) * 2) * Math.sin(angle * 4 + seed * 0.7) * height * 0.08;
+    pos.setXYZ(i, x * flankScale, y + dy, z * flankScale);
+
+    // Smooth elevation color gradient (base -> mid slope -> peak crest)
+    if (hNorm < 0.52) {
+      cOut.copy(cBot).lerp(cMid, hNorm / 0.52);
+    } else {
+      cOut.copy(cMid).lerp(cTop, (hNorm - 0.52) / 0.48);
+    }
+    colors[i * 3] = cOut.r;
+    colors[i * 3 + 1] = cOut.g;
+    colors[i * 3 + 2] = cOut.b;
+  }
+
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+
+// Distant layered green foothills + rugged sculpted earthy mountain peaks
 const MOUNTAIN_CYCLE = 720;
 const mountainChunks: any[] = [];
 const mountainFoothillMat = new THREE.MeshStandardMaterial({
   color: 0xffffff,
-  roughness: 0.92,
+  vertexColors: true,
+  roughness: 0.94,
   metalness: 0.0,
   flatShading: true,
 });
 const mountainPeakMat = new THREE.MeshStandardMaterial({
   color: 0xffffff,
-  roughness: 0.9,
-  metalness: 0.04,
+  vertexColors: true,
+  roughness: 0.92,
+  metalness: 0.02,
   flatShading: true,
 });
 (function buildDistantMountains() {
   const ROAD_CLEARANCE = 112; // Strict minimum distance from road center X to innermost edge
-  const hillGeo = new THREE.ConeGeometry(42, 42, 7);
-  const peakGeo = new THREE.ConeGeometry(52, 88, 6);
+  const hillGeo = createSculptedMountainGeo(46, 44, 10, 4, 1.4, 0x1b4d20, 0x2e6f30, 0x4b7f38);
+  const peakGeo = createSculptedMountainGeo(58, 96, 10, 5, 3.1, 0x3b4d36, 0x5c4a3e, 0x8d877f);
   const count = 26;
   const dummy = new THREE.Object3D();
-  const tintColor = new THREE.Color();
-  const greenShades = [0x1b5e20, 0x2e7d32, 0x33691e, 0x3b6e35, 0x255928];
-  const rockShades = [0x5d4037, 0x6d4c41, 0x4e342e, 0x635547, 0x4f5d47];
+
+  // InstancedMesh Distant Forest (160 pine trees in ONLY 2 draw calls!)
+  const fTrunkGeo = new THREE.CylinderGeometry(0.45, 0.72, 6.5, 6);
+  const fCrownGeo = new THREE.ConeGeometry(3.4, 12.5, 7);
+  const fTrunkMat = new THREE.MeshStandardMaterial({ color: 0x4a3222, roughness: 0.95 });
+  const fCrownMat = new THREE.MeshStandardMaterial({ color: 0x1e5624, roughness: 0.88, flatShading: true });
 
   for (let c = 0; c < 2; c++) {
     const hills = new THREE.InstancedMesh(hillGeo, mountainFoothillMat, count);
@@ -1432,40 +1594,57 @@ const mountainPeakMat = new THREE.MeshStandardMaterial({
       const side = i % 2 === 0 ? -1 : 1;
       const baseZ = -Math.floor(i / 2) * (MOUNTAIN_CYCLE / 13);
 
-      // Rich forest-green foothills safely beyond clearance
-      const hsx = 0.85 + ((i * 17) % 10) * 0.12;
-      const hsy = 0.72 + ((i * 13) % 8) * 0.14;
-      const hHalf = 42 * hsx * 1.25;
-      const hx = side * (ROAD_CLEARANCE + hHalf + ((i * 29) % 48));
-      dummy.position.set(hx, 15 * hsy - 2, baseZ);
+      // Sculpted forest-green foothills safely beyond clearance
+      const hsx = 0.88 + ((i * 17) % 10) * 0.12;
+      const hsy = 0.76 + ((i * 13) % 8) * 0.14;
+      const hHalf = 46 * hsx * 1.25;
+      const hx = side * (ROAD_CLEARANCE + hHalf + ((i * 29) % 44));
+      dummy.position.set(hx, 16 * hsy - 2, baseZ);
       dummy.rotation.y = (i * 0.9) % Math.PI;
       dummy.scale.set(hsx, hsy, hsx * 1.25);
       dummy.updateMatrix();
       hills.setMatrixAt(i, dummy.matrix);
-      tintColor.setHex(greenShades[i % greenShades.length]);
-      if (typeof hills.setColorAt === 'function') hills.setColorAt(i, tintColor);
 
-      // Earthy brown/green rocky peaks well behind foothills
-      const psx = 0.9 + ((i * 19) % 10) * 0.14;
-      const psy = 0.74 + ((i * 23) % 10) * 0.18;
-      const pHalf = 52 * psx * 1.3;
-      const px = side * (ROAD_CLEARANCE + 60 + pHalf + ((i * 43) % 72));
-      dummy.position.set(px, 32 * psy - 2, baseZ - 14);
+      // Sculpted rocky alpine peaks well behind foothills
+      const psx = 0.95 + ((i * 19) % 10) * 0.14;
+      const psy = 0.78 + ((i * 23) % 10) * 0.18;
+      const pHalf = 58 * psx * 1.3;
+      const px = side * (ROAD_CLEARANCE + 58 + pHalf + ((i * 43) % 70));
+      dummy.position.set(px, 34 * psy - 2, baseZ - 14);
       dummy.rotation.y = (i * 1.35) % Math.PI;
       dummy.scale.set(psx, psy, psx * 1.3);
       dummy.updateMatrix();
       peaks.setMatrixAt(i, dummy.matrix);
-      tintColor.setHex(rockShades[i % rockShades.length]);
-      if (typeof peaks.setColorAt === 'function') peaks.setColorAt(i, tintColor);
     }
-    [hills, peaks].forEach((chunk) => {
+
+    // 80 distant instanced pines per chunk (160 total, 2 draw calls per chunk, ZERO shadows!)
+    const forestCount = 80;
+    const trunks = new THREE.InstancedMesh(fTrunkGeo, fTrunkMat, forestCount);
+    const crowns = new THREE.InstancedMesh(fCrownGeo, fCrownMat, forestCount);
+    for (let f = 0; f < forestCount; f++) {
+      const side = f % 2 === 0 ? -1 : 1;
+      const fx = side * (32 + ((f * 37) % 68));
+      const fz = -((f * 9.1) % MOUNTAIN_CYCLE);
+      const fs = 0.75 + ((f * 13) % 7) * 0.11;
+      dummy.rotation.set(0, (f * 1.7) % Math.PI, 0);
+      dummy.position.set(fx, 3.0 * fs, fz);
+      dummy.scale.set(fs, fs, fs);
+      dummy.updateMatrix();
+      trunks.setMatrixAt(f, dummy.matrix);
+      dummy.position.set(fx, 10.6 * fs, fz);
+      dummy.updateMatrix();
+      crowns.setMatrixAt(f, dummy.matrix);
+    }
+
+    [hills, peaks, trunks, crowns].forEach((chunk) => {
+      chunk.castShadow = false;
+      chunk.receiveShadow = false;
       chunk.instanceMatrix.needsUpdate = true;
-      if (chunk.instanceColor) chunk.instanceColor.needsUpdate = true;
       chunk.computeBoundingSphere();
       chunk.position.z = 40 - c * MOUNTAIN_CYCLE;
       highwayWorldGroup.add(chunk);
     });
-    mountainChunks.push({ hills, peaks, idx: c });
+    mountainChunks.push({ hills, peaks, trunks, crowns, idx: c });
   }
 })();
 
@@ -1548,13 +1727,11 @@ const snowMountainChunks: any[] = [];
     citySkylineChunks.push({ a: towersA, b: towersB, c: crownsA });
   }
 
-  // DESERT: Golden-orange sand dunes (#e09f3e) + terracotta red-brown mesas (#9e2a2b) (strictly outside clearance!)
-  const duneGeo = new THREE.SphereGeometry(32, 12, 8);
-  const duneMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.92, metalness: 0.0 });
-  const mesaGeo = new THREE.CylinderGeometry(22, 36, 42, 7);
-  const mesaMat = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, metalness: 0.02, flatShading: true });
-  const duneShades = [0xe09f3e, 0xd89030, 0xe8b254, 0xcf8426];
-  const mesaShades = [0x9e2a2b, 0x8f2324, 0xb03a2e, 0x872021];
+  // DESERT: Sculpted golden sand dunes & terracotta red-brown mesas (strictly outside clearance!)
+  const duneGeo = createSculptedMountainGeo(36, 20, 10, 3, 2.2, 0xc88232, 0xe09f3e, 0xf2c26b);
+  const mesaGeo = createSculptedMountainGeo(40, 48, 8, 4, 4.7, 0x6e2020, 0x9e2a2b, 0xc95d3e);
+  const duneMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.94, flatShading: true });
+  const mesaMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.92, metalness: 0.02, flatShading: true });
   for (let c = 0; c < 2; c++) {
     const count = 24;
     const dunes = new THREE.InstancedMesh(duneGeo, duneMat, count);
@@ -1563,32 +1740,29 @@ const snowMountainChunks: any[] = [];
       const side = i % 2 === 0 ? -1 : 1;
       const baseZ = -Math.floor(i / 2) * (MOUNTAIN_CYCLE / 12);
       const sx = 0.85 + ((i * 11) % 7) * 0.11;
-      const sy = 0.28 + ((i * 7) % 6) * 0.05;
-      const duneMaxRadius = 32 * sx * 1.38;
+      const sy = 0.55 + ((i * 7) % 6) * 0.12;
+      const duneMaxRadius = 36 * sx * 1.38;
       const duneX = side * (ROAD_CLEARANCE + duneMaxRadius + ((i * 23) % 44));
-      dummy.position.set(duneX, 1.5, baseZ);
+      dummy.position.set(duneX, 4.0 * sy - 2, baseZ);
       dummy.rotation.y = (i * 0.6) % Math.PI;
       dummy.scale.set(sx, sy, sx * 1.38);
       dummy.updateMatrix();
       dunes.setMatrixAt(i, dummy.matrix);
-      tint.setHex(duneShades[i % duneShades.length]);
-      if (typeof dunes.setColorAt === 'function') dunes.setColorAt(i, tint);
 
-      const msx = 0.8 + ((i * 13) % 7) * 0.16;
-      const msy = 0.72 + ((i * 17) % 8) * 0.18;
-      const mesaMaxRadius = 36 * msx * 1.15;
+      const msx = 0.82 + ((i * 13) % 7) * 0.16;
+      const msy = 0.76 + ((i * 17) % 8) * 0.18;
+      const mesaMaxRadius = 40 * msx * 1.15;
       const mesaX = side * (ROAD_CLEARANCE + 56 + mesaMaxRadius + ((i * 37) % 66));
-      dummy.position.set(mesaX, 19 * msy - 1, baseZ - 14);
+      dummy.position.set(mesaX, 20 * msy - 2, baseZ - 14);
       dummy.rotation.y = (i * 1.1) % Math.PI;
       dummy.scale.set(msx, msy, msx * 1.15);
       dummy.updateMatrix();
       mesas.setMatrixAt(i, dummy.matrix);
-      tint.setHex(mesaShades[i % mesaShades.length]);
-      if (typeof mesas.setColorAt === 'function') mesas.setColorAt(i, tint);
     }
     [dunes, mesas].forEach((mesh) => {
+      mesh.castShadow = false;
+      mesh.receiveShadow = false;
       mesh.instanceMatrix.needsUpdate = true;
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
       mesh.computeBoundingSphere();
       mesh.visible = false;
       mesh.position.z = 40 - c * MOUNTAIN_CYCLE;
@@ -1597,42 +1771,34 @@ const snowMountainChunks: any[] = [];
     desertChunks.push({ a: dunes, b: mesas });
   }
 
-  // SNOW: Slate-blue rocky peaks (#334155) capped with pure white snow (#f8fafc) (strictly outside clearance!)
-  const sBaseGeo = new THREE.ConeGeometry(48, 82, 6);
-  const sCapGeo = new THREE.ConeGeometry(24, 38, 6);
-  const sBaseMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.88, flatShading: true });
-  const sCapMat = new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.65, metalness: 0.04, flatShading: true });
+  // SNOW: Sculpted slate-blue alpine peaks blending smoothly into pure white snow crests!
+  const sPeakGeo = createSculptedMountainGeo(52, 92, 10, 5, 5.4, 0x263244, 0x475569, 0xf8fafc);
+  const sBaseMat = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.78, metalness: 0.04, flatShading: true });
   for (let c = 0; c < 2; c++) {
     const count = 26;
-    const bases = new THREE.InstancedMesh(sBaseGeo, sBaseMat, count);
-    const caps = new THREE.InstancedMesh(sCapGeo, sCapMat, count);
+    const bases = new THREE.InstancedMesh(sPeakGeo, sBaseMat, count);
+    const caps = new THREE.Group();
     for (let i = 0; i < count; i++) {
       const side = i % 2 === 0 ? -1 : 1;
       const baseZ = -Math.floor(i / 2) * (MOUNTAIN_CYCLE / 13);
-      const sx = 0.85 + ((i * 19) % 8) * 0.14;
-      const sy = 0.75 + ((i * 23) % 10) * 0.18;
-      const peakMaxRadius = 48 * sx * 1.22;
+      const sx = 0.88 + ((i * 19) % 8) * 0.14;
+      const sy = 0.78 + ((i * 23) % 10) * 0.18;
+      const peakMaxRadius = 52 * sx * 1.22;
       const px = side * (ROAD_CLEARANCE + 18 + peakMaxRadius + ((i * 31) % 72));
       dummy.position.set(px, 34 * sy - 2, baseZ);
       dummy.rotation.y = (i * 1.2) % Math.PI;
       dummy.scale.set(sx, sy, sx * 1.22);
       dummy.updateMatrix();
       bases.setMatrixAt(i, dummy.matrix);
-
-      // Snow cap aligned flush at top of each alpine peak
-      dummy.position.set(px, 53 * sy - 1, baseZ);
-      dummy.scale.set(sx * 1.02, sy * 1.03, sx * 1.24);
-      dummy.updateMatrix();
-      caps.setMatrixAt(i, dummy.matrix);
     }
-    [bases, caps].forEach((mesh) => {
-      mesh.instanceMatrix.needsUpdate = true;
-      if (typeof mesh.computeBoundingSphere === 'function') mesh.computeBoundingSphere();
-      else mesh.frustumCulled = false;
-      mesh.visible = false;
-      mesh.position.z = 40 - c * MOUNTAIN_CYCLE;
-      highwayWorldGroup.add(mesh);
-    });
+    bases.castShadow = false;
+    bases.receiveShadow = false;
+    bases.instanceMatrix.needsUpdate = true;
+    bases.computeBoundingSphere();
+    bases.visible = false;
+    bases.position.z = 40 - c * MOUNTAIN_CYCLE;
+    caps.visible = false;
+    highwayWorldGroup.add(bases, caps);
     snowMountainChunks.push({ a: bases, b: caps });
   }
 })();
@@ -3688,6 +3854,8 @@ function applyMapPreset(weatherPreset?: string, biomePreset?: string) {
   for (let c = 0; c < mountainChunks.length; c++) {
     mountainChunks[c].hills.visible = biome === 'nature';
     mountainChunks[c].peaks.visible = biome === 'nature';
+    if (mountainChunks[c].trunks) mountainChunks[c].trunks.visible = biome === 'nature' || biome === 'snow';
+    if (mountainChunks[c].crowns) mountainChunks[c].crowns.visible = biome === 'nature' || biome === 'snow';
   }
   for (let c = 0; c < citySkylineChunks.length; c++) {
     citySkylineChunks[c].a.visible = biome === 'city';
@@ -3741,7 +3909,7 @@ function applyMapPreset(weatherPreset?: string, biomePreset?: string) {
     scene.background = sceneBgColor;
     sceneBgColor.setHex(fogHex);
     scene.environmentIntensity = 0.38;
-    scene.fog = new THREE.Fog(fogHex, 260, 1180);
+    scene.fog = new THREE.FogExp2(fogHex, biome === 'city' ? 0.0021 : 0.0019);
     ambientLight.color.setHex(0x8aa8d6);
     ambientLight.intensity = 0.18;
     hemiLight.color.setHex(biome === 'city' ? 0x4c6fa8 : 0x3b588c);
@@ -3771,7 +3939,7 @@ function applyMapPreset(weatherPreset?: string, biomePreset?: string) {
     scene.background = sceneBgColor;
     sceneBgColor.setHex(fogHex);
     scene.environmentIntensity = 0.52;
-    scene.fog = new THREE.Fog(fogHex, 190, 960);
+    scene.fog = new THREE.FogExp2(fogHex, 0.0026);
     ambientLight.color.setHex(0xb8cbe0);
     ambientLight.intensity = 0.24;
     hemiLight.color.setHex(0x9cb4cf);
@@ -3818,7 +3986,7 @@ function applyMapPreset(weatherPreset?: string, biomePreset?: string) {
     sunCorona.material.color.setHex(biome === 'desert' ? 0xffd088 : (biome === 'snow' ? 0xe0f2fe : 0xfff1c4));
     sunCorona.material.userData.baseOpacity = biome === 'desert' ? 0.48 : 0.40;
     sceneBgColor.setHex(fogHex);
-    scene.fog = new THREE.Fog(fogHex, biome === 'city' ? 280 : 340, biome === 'city' ? 1240 : 1480);
+    scene.fog = new THREE.FogExp2(fogHex, biome === 'city' ? 0.00175 : (biome === 'desert' ? 0.00165 : (biome === 'snow' ? 0.0015 : 0.0014)));
     ambientLight.color.setHex(biome === 'city' ? 0x9cb8ea : 0xeef5ff);
     ambientLight.intensity = biome === 'city' ? 0.20 : 0.26;
     hemiLight.color.setHex(biome === 'city' ? 0x4b6fa8 : (biome === 'snow' ? 0x93c5fd : (biome === 'desert' ? 0xfce0b0 : 0x7dd3fc)));
@@ -4104,7 +4272,7 @@ function enableTiltListener() {
     doEvt.requestPermission()
       .then((res) => {
         if (res === 'granted') {
-          window.addEventListener('deviceorientation', handleDeviceOrientation);
+          window.addEventListener('deviceorientation', handleDeviceOrientation, winSig);
           tiltListening = true;
         } else {
           steerMode = 'buttons';
@@ -4121,7 +4289,7 @@ function enableTiltListener() {
         syncTouchVisibility();
       });
   } else if (typeof window !== 'undefined' && 'DeviceOrientationEvent' in window) {
-    window.addEventListener('deviceorientation', handleDeviceOrientation);
+    window.addEventListener('deviceorientation', handleDeviceOrientation, winSig);
     tiltListening = true;
   }
 }
@@ -4859,7 +5027,7 @@ try {
 }
 
 // Live 1-second ticker for 10-Hour Unlimited Room Card countdown in Lobby, Room Modal & Events
-window.setInterval(() => {
+const countdownTickerId = window.setInterval(() => {
   const unlimActive = isUnlimitedRoomActive();
   if (unlimActive) {
     const unlimRem = Math.max(0, (playerData.unlimitedRoomUntil || 0) - Date.now());
@@ -5595,9 +5763,9 @@ window.addEventListener('pointermove', (e) => {
   const dx = e.clientX - lastDragX;
   lastDragX = e.clientX;
   game.lobbyAngle += dx * 0.01;
-});
-window.addEventListener('pointerup', () => { draggingLobby = false; });
-window.addEventListener('pointercancel', () => { draggingLobby = false; });
+}, winSig);
+window.addEventListener('pointerup', () => { draggingLobby = false; }, winSig);
+window.addEventListener('pointercancel', () => { draggingLobby = false; }, winSig);
 
 // Keyboard controls
 function modalsClosed() {
@@ -5659,7 +5827,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
   if (k === 'Enter' && game.phase !== 'racing' && game.phase !== 'countdown' && modalsClosed()) {
     startOrRestartRace();
   }
-});
+}, winSig);
 
 window.addEventListener('keyup', (e) => {
   const k = e.code;
@@ -5668,7 +5836,7 @@ window.addEventListener('keyup', (e) => {
   if (k === 'ArrowLeft' || k === 'KeyA') input.left = false;
   if (k === 'ArrowRight' || k === 'KeyD') input.right = false;
   if (k === 'Space') input.boost = false;
-});
+}, winSig);
 
 // Single source of truth for shattered visor glass overlay (strictly Player-only physical collisions!)
 function setVisorCrackVisible(show: boolean): void {
@@ -6671,6 +6839,12 @@ function updateSimulation(dt: number) {
     mountainChunks[c].peaks.position.z = mz;
     mountainChunks[c].hills.position.x = mCurveX;
     mountainChunks[c].peaks.position.x = mCurveX;
+    if (mountainChunks[c].trunks) {
+      mountainChunks[c].trunks.position.z = mz;
+      mountainChunks[c].trunks.position.x = mCurveX;
+      mountainChunks[c].crowns.position.z = mz;
+      mountainChunks[c].crowns.position.x = mCurveX;
+    }
     citySkylineChunks[c].a.position.z = mz;
     citySkylineChunks[c].b.position.z = mz;
     citySkylineChunks[c].a.position.x = mCurveX;
@@ -6704,6 +6878,9 @@ function updateSimulation(dt: number) {
   asphaltTex.offset.y = (game.distance * 0.055) % 1;
   if (realAsphaltColorTex) realAsphaltColorTex.offset.y = asphaltScrollOffset;
   if (realAsphaltNormalTex) realAsphaltNormalTex.offset.y = asphaltScrollOffset;
+  if (terrainMat.map) {
+    terrainMat.map.offset.y = (game.distance * 0.05) % 1;
+  }
 
   // Lap-relative distance markers (supports up to 5000m & 2-Lap Room Match)
   const lapBaseDist = (Math.min(game.totalLaps, Math.floor(Math.max(0, game.distance - 0.1) / game.lapDistance) + 1) - 1) * game.lapDistance;
@@ -7062,13 +7239,13 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
   renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, 1.5));
   resizeSpeedLinesCanvas();
-});
+}, winSig);
 
-window.addEventListener('beforeunload', savePlayerData);
+window.addEventListener('beforeunload', savePlayerData, winSig);
 
 canvas.addEventListener('webglcontextlost', (e) => {
   e.preventDefault();
-});
+}, winSig);
 
 let frameId = 0;
 let lastTime = performance.now();
@@ -7103,6 +7280,7 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 
 let lastLoopErrorMsg = '';
 function tick() {
+  if (disposed) return;
   const now = performance.now();
   const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
   lastTime = now;
@@ -7133,4 +7311,35 @@ try {
   console.warn('renderer.compile skipped:', err);
 }
 tick();
+
+// Clean teardown returned for React useEffect unmount (prevents memory & listener leaks!)
+return () => {
+  disposed = true;
+  if (isSoftwareGl) window.clearTimeout(frameId);
+  else cancelAnimationFrame(frameId);
+  window.clearInterval(countdownTickerId);
+  cleanupCtrl.abort();
+  try {
+    roomSync.leave();
+  } catch {}
+  try {
+    scene.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (m.geometry && typeof m.geometry.dispose === 'function') m.geometry.dispose();
+      if (m.material) {
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        mats.forEach((mat) => {
+          if (mat && typeof mat.dispose === 'function') mat.dispose();
+        });
+      }
+    });
+    if (pmremGenerator) pmremGenerator.dispose();
+    if (cachedHdriEnvTex) cachedHdriEnvTex.dispose();
+    if (cachedHdriBgTex) cachedHdriBgTex.dispose();
+    if (realAsphaltColorTex) realAsphaltColorTex.dispose();
+    if (realAsphaltNormalTex) realAsphaltNormalTex.dispose();
+    renderer.dispose();
+  } catch {}
+  initialized = false;
+};
 }
