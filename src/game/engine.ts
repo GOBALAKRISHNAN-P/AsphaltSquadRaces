@@ -141,20 +141,21 @@ function makeGlowSprite(tex: THREE.Texture, colorHex: number, baseOpacity: numbe
   return new THREE.Sprite(mat);
 }
 
-// RoomEnvironment via PMREMGenerator for crisp metallic/clearcoat reflections,
-// plus optional auto-loading 360 HDRI from /textures/sky.hdr via RGBELoader
+// RoomEnvironment via PMREMGenerator fallback, plus cached 360 HDRI from /textures/sky.hdr via RGBELoader
 let pmremGenerator: THREE.PMREMGenerator | null = null;
+let cachedHdriEnvTex: THREE.Texture | null = null;
+let cachedHdriBgTex: THREE.Texture | null = null;
 try {
   pmremGenerator = new THREE.PMREMGenerator(renderer);
   pmremGenerator.compileEquirectangularShader();
   const roomEnvTex = pmremGenerator.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environment = roomEnvTex;
-  scene.environmentIntensity = 0.85;
+  scene.environmentIntensity = 0.82;
 } catch (err) {
   console.warn('RoomEnvironment setup failed; continuing with direct lights:', err);
 }
 
-(function tryLoadOptionalHdri() {
+(function loadPolyHavenHdriOnce() {
   try {
     if (!pmremGenerator) return;
     fetch('/textures/sky.hdr', { method: 'HEAD' })
@@ -167,8 +168,15 @@ try {
             try {
               hdrTex.mapping = THREE.EquirectangularReflectionMapping;
               const envRT = pmremGenerator!.fromEquirectangular(hdrTex);
-              scene.environment = envRT.texture;
-              hdrTex.dispose();
+              cachedHdriEnvTex = envRT.texture;
+              cachedHdriBgTex = hdrTex;
+              scene.environment = cachedHdriEnvTex;
+              scene.environmentIntensity = 0.82;
+              scene.backgroundIntensity = 0.82;
+              // Re-apply active environment if already on an outdoor race map
+              if (typeof applyMapPreset === 'function' && typeof game !== 'undefined' && game.phase !== 'lobby') {
+                applyMapPreset(game.activeWeather, game.activeBiome);
+              }
             } catch (err) {
               console.warn('Failed to process /textures/sky.hdr:', err);
             }
@@ -183,7 +191,7 @@ try {
         // Keep RoomEnvironment fallback silently
       });
   } catch (err) {
-    console.warn('Optional HDRI loader skipped:', err);
+    console.warn('HDRI loader skipped:', err);
   }
 })();
 
@@ -1264,10 +1272,84 @@ const asphaltMat = new THREE.MeshStandardMaterial({
   map: asphaltTex,
   bumpMap: asphaltBumpTex,
   bumpScale: 0.025,
+  normalScale: new THREE.Vector2(0.8, 0.8),
   color: 0xffffff,
-  roughness: 0.72,
-  metalness: 0.06,
+  roughness: 0.82,
+  metalness: 0.05,
 });
+
+// Cache Poly Haven 1K tiled asphalt color + normal maps ONCE at startup
+// (probes exact double-extension .jpg.jpg present in public/textures/ plus clean .jpg fallback)
+let realAsphaltColorTex: THREE.Texture | null = null;
+let realAsphaltNormalTex: THREE.Texture | null = null;
+const asphaltAniso = Math.min(renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 1, 8);
+const ASPHALT_REPEAT_X = 2;
+const ASPHALT_REPEAT_Y = 60;
+
+function loadFirstExistingTex(
+  loader: THREE.TextureLoader,
+  urls: string[],
+  isColor: boolean,
+  onLoaded: (tex: THREE.Texture) => void
+): void {
+  const tryIdx = (idx: number) => {
+    if (idx >= urls.length) return;
+    fetch(urls[idx], { method: 'HEAD' })
+      .then((res) => {
+        if (!res.ok) {
+          tryIdx(idx + 1);
+          return;
+        }
+        loader.load(
+          urls[idx],
+          (tex) => {
+            if (isColor) tex.colorSpace = THREE.SRGBColorSpace;
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(ASPHALT_REPEAT_X, ASPHALT_REPEAT_Y);
+            tex.anisotropy = asphaltAniso;
+            tex.needsUpdate = true;
+            onLoaded(tex);
+          },
+          undefined,
+          () => tryIdx(idx + 1)
+        );
+      })
+      .catch(() => tryIdx(idx + 1));
+  };
+  tryIdx(0);
+}
+
+try {
+  const texLoader = new THREE.TextureLoader();
+  loadFirstExistingTex(
+    texLoader,
+    ['/textures/asphalt_color.jpg.jpg', '/textures/asphalt_color.jpg'],
+    true,
+    (tex) => {
+      realAsphaltColorTex = tex;
+      asphaltMat.map = tex;
+      asphaltMat.color.setHex(0xffffff);
+      asphaltMat.needsUpdate = true;
+    }
+  );
+  loadFirstExistingTex(
+    texLoader,
+    ['/textures/asphalt_normal.jpg.jpg', '/textures/asphalt_normal.jpg'],
+    false,
+    (tex) => {
+      realAsphaltNormalTex = tex;
+      asphaltMat.normalMap = tex;
+      asphaltMat.normalScale.set(0.8, 0.8);
+      asphaltMat.bumpMap = null;
+      asphaltMat.roughness = 0.82;
+      asphaltMat.metalness = 0.05;
+      asphaltMat.needsUpdate = true;
+    }
+  );
+} catch {
+  // Keep procedural asphalt texture fallback cleanly
+}
 const asphaltMesh = new THREE.Mesh(asphaltGeo, asphaltMat);
 asphaltMesh.position.set(0, 0.0, ROAD_CENTER_Z);
 asphaltMesh.receiveShadow = true;
@@ -3580,7 +3662,10 @@ function applyMapPreset(weatherPreset?: string, biomePreset?: string) {
     rainSystem.visible = false;
     snowSystem.visible = false;
     audio.updateRain(false);
+    scene.background = sceneBgColor;
     sceneBgColor.setHex(0x0b132b);
+    scene.environmentIntensity = 0.78;
+    scene.backgroundIntensity = 1.0;
     scene.fog = new THREE.Fog(0x0b132b, 38, 125);
     ambientLight.color.setHex(0xdce8f8);
     ambientLight.intensity = 0.28;
@@ -3653,7 +3738,9 @@ function applyMapPreset(weatherPreset?: string, biomePreset?: string) {
     sunHaloMat.userData.baseOpacity = 0.48;
     sunCorona.material.color.setHex(biome === 'city' ? 0x67e8f9 : 0x93c5fd);
     sunCorona.material.userData.baseOpacity = 0.30;
+    scene.background = sceneBgColor;
     sceneBgColor.setHex(fogHex);
+    scene.environmentIntensity = 0.38;
     scene.fog = new THREE.Fog(fogHex, 260, 1180);
     ambientLight.color.setHex(0x8aa8d6);
     ambientLight.intensity = 0.18;
@@ -3664,8 +3751,8 @@ function applyMapPreset(weatherPreset?: string, biomePreset?: string) {
     sunKeyLight.intensity = biome === 'snow' ? 1.1 : 0.85;
     rimLight.color.setHex(biome === 'city' ? 0xff007f : 0x818cf8);
     rimLight.intensity = 0.92;
-    asphaltMat.roughness = 0.42;
-    asphaltMat.metalness = 0.18;
+    asphaltMat.roughness = 0.46;
+    asphaltMat.metalness = 0.16;
     asphaltMat.color.setHex(biome === 'snow' ? 0xcad9ea : 0xffffff);
     terrainMat.color.setHex(biome === 'snow' ? 0x94aec9 : (biome === 'desert' ? 0x705336 : 0xffffff));
     groundGlowMat.color.setHex(biome === 'city' ? 0x00f5d4 : 0xffd070);
@@ -3681,7 +3768,9 @@ function applyMapPreset(weatherPreset?: string, biomePreset?: string) {
     }
   } else if (weather === 'rain') {
     sunGroup.visible = false;
+    scene.background = sceneBgColor;
     sceneBgColor.setHex(fogHex);
+    scene.environmentIntensity = 0.52;
     scene.fog = new THREE.Fog(fogHex, 190, 960);
     ambientLight.color.setHex(0xb8cbe0);
     ambientLight.intensity = 0.24;
@@ -3692,8 +3781,8 @@ function applyMapPreset(weatherPreset?: string, biomePreset?: string) {
     sunKeyLight.intensity = 1.35;
     rimLight.color.setHex(0x38bdf8);
     rimLight.intensity = 0.8;
-    asphaltMat.roughness = 0.18;
-    asphaltMat.metalness = 0.42;
+    asphaltMat.roughness = 0.24;
+    asphaltMat.metalness = 0.35;
     asphaltMat.color.setHex(0xaeb9c7);
     terrainMat.color.setHex(biome === 'snow' ? 0xd2e2f2 : (biome === 'desert' ? 0xc2a17c : 0xa3b8a8));
     groundGlowMat.color.setHex(biome === 'city' ? 0x00f5d4 : 0xffcc70);
@@ -3709,6 +3798,19 @@ function applyMapPreset(weatherPreset?: string, biomePreset?: string) {
     }
   } else {
     // Crisp, vivid daytime / twilight-city RGB palette per biome
+    // Use real Poly Haven 360° HDRI sky.hdr as background on outdoor maps (Nature, Desert, Snow)
+    const useOutdoorHdriBg = biome !== 'city' && cachedHdriBgTex !== null;
+    if (useOutdoorHdriBg) {
+      scene.background = cachedHdriBgTex;
+      scene.backgroundIntensity = biome === 'snow' ? 0.88 : (biome === 'desert' ? 0.84 : 0.82);
+      scene.environmentIntensity = 0.82;
+      skyDome.visible = false;
+    } else {
+      scene.background = sceneBgColor;
+      scene.backgroundIntensity = 1.0;
+      scene.environmentIntensity = biome === 'city' ? 0.58 : 0.82;
+      skyDome.visible = true;
+    }
     sunGroup.visible = biome !== 'city';
     sunCoreMat.color.setHex(biome === 'snow' ? 0xffffff : 0xfff8dc);
     sunHaloMat.color.setHex(biome === 'desert' ? 0xffc364 : (biome === 'snow' ? 0xdbeafe : 0xffe4a0));
@@ -3726,8 +3828,8 @@ function applyMapPreset(weatherPreset?: string, biomePreset?: string) {
     sunKeyLight.intensity = biome === 'city' ? 1.2 : (biome === 'desert' ? 2.5 : 2.35);
     rimLight.color.setHex(biome === 'city' ? 0xff007f : 0x93c5fd);
     rimLight.intensity = biome === 'city' ? 0.95 : 0.72;
-    asphaltMat.roughness = biome === 'snow' ? 0.48 : 0.72;
-    asphaltMat.metalness = biome === 'snow' ? 0.12 : 0.06;
+    asphaltMat.roughness = biome === 'snow' ? 0.56 : 0.82;
+    asphaltMat.metalness = biome === 'snow' ? 0.10 : 0.05;
     asphaltMat.color.setHex(0xffffff);
     terrainMat.color.setHex(0xffffff);
     groundGlowMat.color.setHex(biome === 'city' ? 0x00f5d4 : 0xffcc70);
@@ -6598,7 +6700,10 @@ function updateSimulation(dt: number) {
       ts.rotation.y = -Math.atan(getRoadCurveSlope(relZ, game.curveStrength));
     }
   }
+  const asphaltScrollOffset = (game.distance * (ASPHALT_REPEAT_Y / ROAD_LEN)) % 1;
   asphaltTex.offset.y = (game.distance * 0.055) % 1;
+  if (realAsphaltColorTex) realAsphaltColorTex.offset.y = asphaltScrollOffset;
+  if (realAsphaltNormalTex) realAsphaltNormalTex.offset.y = asphaltScrollOffset;
 
   // Lap-relative distance markers (supports up to 5000m & 2-Lap Room Match)
   const lapBaseDist = (Math.min(game.totalLaps, Math.floor(Math.max(0, game.distance - 0.1) / game.lapDistance) + 1) - 1) * game.lapDistance;
