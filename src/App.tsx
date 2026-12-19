@@ -1,8 +1,10 @@
-/**
- * @license
- * SPDX-License-Identifier: Apache-2.0
- */
+import { useEffect } from 'react';
+import { initAsphaltSquadRaces } from './game/engine.ts';
 
 export default function App() {
-  return <div></div>;
+  useEffect(() => {
+    initAsphaltSquadRaces();
+  }, []);
+
+  return null;
 }
