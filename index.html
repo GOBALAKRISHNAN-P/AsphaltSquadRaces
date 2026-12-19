@@ -3073,6 +3073,547 @@
       #goat-splash.gone {
         display: none;
       }
+
+      .lobby-profile {
+        gap: 10px;
+      }
+      .lobby-profile-avatar {
+        width: 22px;
+        height: 22px;
+        border-radius: 999px;
+        object-fit: cover;
+        border: 1.5px solid #00e639;
+        flex-shrink: 0;
+      }
+
+      /* ===== STAGE 2: FULL-SCREEN GOAT-THEMED AUTH & "TAP TO BEGIN" SCREEN ===== */
+      #auth-screen {
+        position: fixed;
+        inset: 0;
+        width: 100vw;
+        height: 100dvh;
+        overflow: hidden;
+        z-index: 8000;
+        display: flex;
+        flex-direction: column;
+        justify-content: space-between;
+        align-items: center;
+        background:
+          radial-gradient(ellipse at 50% 44%, rgba(16, 20, 30, 0.36) 0%, rgba(5, 7, 12, 0.72) 60%, rgba(2, 3, 6, 0.90) 100%);
+        transition: opacity 420ms ease, visibility 420ms ease;
+      }
+      .auth-ready-wrap {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 8px;
+        width: 100%;
+      }
+      .auth-ready-wrap.hidden,
+      .auth-login-row.hidden,
+      .auth-account-pill.hidden,
+      .lobby-profile-avatar.hidden {
+        display: none !important;
+      }
+      #auth-screen.hidden {
+        opacity: 0;
+        visibility: hidden;
+        pointer-events: none;
+      }
+      .auth-speedlines {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        opacity: 0.14;
+        background: repeating-linear-gradient(
+          -18deg,
+          transparent 0px,
+          transparent 42px,
+          rgba(255, 255, 255, 0.18) 43px,
+          transparent 44px
+        );
+      }
+      .auth-mist {
+        position: absolute;
+        inset: -25%;
+        pointer-events: none;
+        background:
+          radial-gradient(ellipse 40% 24% at 22% 70%, rgba(248, 250, 252, 0.10), transparent 72%),
+          radial-gradient(ellipse 42% 26% at 78% 36%, rgba(245, 158, 11, 0.08), transparent 74%);
+        filter: blur(26px);
+        animation: goatMistDrift 18s ease-in-out infinite alternate;
+      }
+      .auth-embers {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        overflow: hidden;
+      }
+      .auth-ember {
+        position: absolute;
+        bottom: -10px;
+        width: 3px;
+        height: 3px;
+        border-radius: 50%;
+        background: #fbbf24;
+        box-shadow: 0 0 8px #f59e0b, 0 0 14px rgba(255, 255, 255, 0.6);
+        opacity: 0;
+        animation: emberRise linear infinite;
+      }
+      @keyframes emberRise {
+        0% { transform: translateY(0) translateX(0) scale(1); opacity: 0; }
+        15% { opacity: 0.85; }
+        80% { opacity: 0.45; }
+        100% { transform: translateY(-105dvh) translateX(28px) scale(0.35); opacity: 0; }
+      }
+      .auth-goat-watermark {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -56%);
+        width: min(380px, 64vw, 56dvh);
+        height: min(380px, 64vw, 56dvh);
+        opacity: 0.18;
+        pointer-events: none;
+        filter: drop-shadow(0 0 26px rgba(251, 191, 36, 0.25)) drop-shadow(0 0 60px rgba(248, 250, 252, 0.18));
+      }
+      .auth-hero {
+        position: relative;
+        z-index: 2;
+        margin-top: clamp(18px, 6dvh, 62px);
+        text-align: center;
+        padding: 0 18px;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 6px;
+      }
+      .auth-prod-badge {
+        font-family: 'Chakra Petch', sans-serif;
+        font-size: clamp(9.5px, 1.4vw, 12px);
+        font-weight: 700;
+        letter-spacing: 0.34em;
+        color: #fde68a;
+        background: rgba(15, 23, 42, 0.72);
+        border: 1px solid rgba(251, 191, 36, 0.42);
+        border-radius: 999px;
+        padding: 4px 14px;
+        text-transform: uppercase;
+      }
+      .auth-game-title {
+        font-family: 'Rubik Glitch', 'Chakra Petch', sans-serif;
+        font-size: clamp(28px, 6.2vw, 66px);
+        font-weight: 400;
+        line-height: 0.98;
+        letter-spacing: 0.04em;
+        color: #f8fafc;
+        margin: 0;
+        text-shadow:
+          0 0 22px rgba(248, 250, 252, 0.42),
+          0 4px 18px rgba(0, 0, 0, 0.85),
+          -2px 0 rgba(56, 189, 248, 0.28),
+          2px 0 rgba(245, 158, 11, 0.32);
+      }
+      .auth-bottom-area {
+        position: relative;
+        z-index: 3;
+        width: 100%;
+        padding: 0 18px clamp(14px, 4dvh, 36px);
+        box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+      }
+      .auth-login-row {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 12px;
+        flex-wrap: wrap;
+      }
+      .auth-btn-google {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 9px;
+        font-family: 'Chakra Petch', sans-serif;
+        font-size: clamp(13px, 1.8vw, 15px);
+        font-weight: 700;
+        letter-spacing: 0.04em;
+        color: #0f172a;
+        background: #f8fafc;
+        border: none;
+        border-radius: 10px;
+        padding: 11px 22px;
+        min-width: 210px;
+        cursor: pointer;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.52);
+        transition: transform 140ms ease, background 140ms ease;
+      }
+      .auth-btn-google:hover {
+        background: #e2e8f0;
+        transform: translateY(-1px);
+      }
+      .auth-btn-guest {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-family: 'Chakra Petch', sans-serif;
+        font-size: clamp(13px, 1.8vw, 15px);
+        font-weight: 700;
+        letter-spacing: 0.05em;
+        color: #f1f5f9;
+        background: linear-gradient(135deg, rgba(30, 41, 59, 0.82), rgba(15, 23, 42, 0.90));
+        border: 1px solid rgba(203, 213, 225, 0.42);
+        border-radius: 10px;
+        padding: 11px 22px;
+        min-width: 170px;
+        cursor: pointer;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+        transition: transform 140ms ease, border-color 140ms ease;
+      }
+      .auth-btn-guest:hover {
+        border-color: #fde68a;
+        transform: translateY(-1px);
+      }
+      .tap-to-begin-btn {
+        position: relative;
+        overflow: hidden;
+        width: min(460px, 86vw);
+        padding: clamp(11px, 2dvh, 16px) 28px;
+        border-radius: 10px;
+        background: linear-gradient(90deg, rgba(15, 23, 42, 0.35), rgba(245, 158, 11, 0.32), rgba(15, 23, 42, 0.35));
+        border: 1.5px solid rgba(251, 191, 36, 0.78);
+        color: #f8fafc;
+        font-family: 'Chakra Petch', sans-serif;
+        font-size: clamp(16px, 2.8vw, 22px);
+        font-weight: 700;
+        font-style: italic;
+        letter-spacing: 0.24em;
+        text-transform: uppercase;
+        cursor: pointer;
+        box-shadow: 0 0 28px rgba(245, 158, 11, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.28);
+        animation: tapPulse 1.9s ease-in-out infinite;
+      }
+      .tap-to-begin-btn::after {
+        content: '';
+        position: absolute;
+        top: 0;
+        left: -60%;
+        width: 45%;
+        height: 100%;
+        background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.32), transparent);
+        transform: skewX(-22deg);
+        animation: tapShimmer 2.8s ease-in-out infinite;
+      }
+      @keyframes tapPulse {
+        0%, 100% { box-shadow: 0 0 22px rgba(245, 158, 11, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.22); }
+        50% { box-shadow: 0 0 38px rgba(251, 191, 36, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.38); }
+      }
+      @keyframes tapShimmer {
+        0% { left: -60%; }
+        60%, 100% { left: 130%; }
+      }
+      .auth-status-msg {
+        font-size: 12px;
+        color: #fde68a;
+        min-height: 16px;
+        text-align: center;
+        text-shadow: 0 2px 6px rgba(0, 0, 0, 0.9);
+      }
+      .auth-footer-bar {
+        width: 100%;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+        font-family: 'Chakra Petch', monospace;
+        font-size: 10.5px;
+        color: rgba(203, 213, 225, 0.72);
+        letter-spacing: 0.08em;
+      }
+      .auth-account-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 7px;
+        background: rgba(9, 13, 22, 0.78);
+        border: 1px solid rgba(255, 255, 255, 0.22);
+        border-radius: 999px;
+        padding: 4px 6px 4px 4px;
+        color: #f8fafc;
+        font-family: 'Chakra Petch', sans-serif;
+        font-size: 11.5px;
+        font-weight: 700;
+      }
+      .auth-account-pill .auth-logout-btn {
+        background: rgba(239, 68, 68, 0.2);
+        border: 1px solid rgba(239, 68, 68, 0.45);
+        color: #fca5a5;
+        border-radius: 999px;
+        padding: 2px 8px;
+        font-family: 'Chakra Petch', sans-serif;
+        font-size: 10px;
+        font-weight: 700;
+        cursor: pointer;
+      }
+      @media (max-height: 500px) {
+        .auth-hero { margin-top: 10px; gap: 3px; }
+        .auth-game-title { font-size: clamp(24px, 5vw, 42px); }
+        .auth-bottom-area { padding-bottom: 10px; gap: 6px; }
+        .auth-btn-google, .auth-btn-guest { padding: 8px 16px; min-width: 155px; }
+        .tap-to-begin-btn { padding: 9px 22px; font-size: 16px; }
+      }
+
+      /* ===== STAGE 7: LEADERBOARD & COMPACT MOBILE HUD ===== */
+      .lobby-auth-bar {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        margin-top: 6px;
+        flex-wrap: wrap;
+      }
+      .btn-google-signin {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-family: 'Chakra Petch', sans-serif;
+        font-size: 11px;
+        font-weight: 700;
+        color: #0f172a;
+        background: #f8fafc;
+        border: none;
+        border-radius: 6px;
+        padding: 4px 9px;
+        cursor: pointer;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+      }
+      .btn-google-signin:hover {
+        background: #e2e8f0;
+      }
+      .btn-guest-pill {
+        font-family: 'Chakra Petch', sans-serif;
+        font-size: 10.5px;
+        font-weight: 600;
+        color: #cbd5e1;
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.18);
+        border-radius: 6px;
+        padding: 4px 8px;
+        cursor: pointer;
+      }
+      .auth-avatar {
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        object-fit: cover;
+        border: 1.5px solid #00e639;
+        flex-shrink: 0;
+      }
+      .auth-user-pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11px;
+        font-weight: 600;
+        color: #e2e8f0;
+        background: rgba(0, 230, 57, 0.12);
+        border: 1px solid rgba(0, 230, 57, 0.42);
+        border-radius: 999px;
+        padding: 2px 9px 2px 3px;
+      }
+      .btn-auth-signout {
+        font-family: 'Chakra Petch', sans-serif;
+        font-size: 10px;
+        font-weight: 700;
+        color: #fca5a5;
+        background: rgba(239, 68, 68, 0.14);
+        border: 1px solid rgba(239, 68, 68, 0.35);
+        border-radius: 6px;
+        padding: 3px 7px;
+        cursor: pointer;
+      }
+      .lb-list {
+        display: flex;
+        flex-direction: column;
+        gap: 7px;
+        max-height: 54vh;
+        overflow-y: auto;
+        padding-right: 4px;
+      }
+      .lb-row {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        padding: 8px 12px;
+        border-radius: 9px;
+        background: rgba(15, 23, 42, 0.72);
+        border: 1px solid rgba(148, 163, 184, 0.22);
+      }
+      .lb-row.top-1 {
+        border-color: rgba(251, 191, 36, 0.75);
+        background: linear-gradient(135deg, rgba(251, 191, 36, 0.18), rgba(15, 23, 42, 0.85));
+      }
+      .lb-row.top-2 { border-color: rgba(203, 213, 225, 0.65); }
+      .lb-row.top-3 { border-color: rgba(217, 119, 6, 0.65); }
+      .lb-pos {
+        font-family: 'Chakra Petch', monospace;
+        font-size: 15px;
+        font-weight: 700;
+        width: 26px;
+        text-align: center;
+        color: #fde68a;
+      }
+      .lb-meta {
+        flex: 1;
+        min-width: 0;
+      }
+      .lb-name {
+        font-size: 13px;
+        font-weight: 700;
+        color: #f8fafc;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .lb-sub {
+        font-size: 10.5px;
+        color: #94a3b8;
+      }
+      .lb-rp {
+        font-family: 'Chakra Petch', monospace;
+        font-size: 14px;
+        font-weight: 700;
+        color: #38bdf8;
+      }
+      .btn-hud.mobile-hide {
+        display: inline-flex;
+      }
+      .hud-mobile-tilt {
+        display: none;
+      }
+      /* Hide desktop keyboard hints on touch / mobile viewports */
+      @media (pointer: coarse), (max-width: 960px), (max-height: 520px) {
+        .controls-hint {
+          display: none !important;
+        }
+        .hud-brand-tag,
+        .score-panel .label-muted,
+        .score-sub,
+        .progress-markers,
+        .rpm-arc-svg,
+        .gear-badge-label,
+        .gauge-row:first-child {
+          display: none !important;
+        }
+        .hud-top {
+          padding: 6px 8px !important;
+          gap: 6px !important;
+          align-items: flex-start !important;
+        }
+        .score-panel {
+          padding: 4px 8px !important;
+          min-width: 0 !important;
+          background: rgba(9, 13, 22, 0.56) !important;
+          border-radius: 7px !important;
+        }
+        .rank-row {
+          gap: 6px !important;
+          margin: 0 !important;
+        }
+        .rank-badge {
+          font-size: 14px !important;
+        }
+        .lvl-tag {
+          font-size: 10px !important;
+          padding: 1px 5px !important;
+        }
+        .score-value {
+          font-size: 13px !important;
+          line-height: 1.1 !important;
+        }
+        .progress-panel {
+          padding: 4px 8px !important;
+          background: rgba(9, 13, 22, 0.56) !important;
+          border-radius: 7px !important;
+          min-width: 0 !important;
+        }
+        .progress-header {
+          gap: 8px !important;
+          margin-bottom: 3px !important;
+        }
+        .distance-readout span {
+          font-size: 11px !important;
+        }
+        .timer-readout {
+          font-size: 11px !important;
+        }
+        .progress-track {
+          height: 5px !important;
+        }
+        .racer-dot {
+          width: 7px !important;
+          height: 7px !important;
+        }
+        .hud-actions {
+          gap: 4px !important;
+          flex-wrap: nowrap !important;
+        }
+        .btn-hud {
+          font-size: 10px !important;
+          padding: 5px 7px !important;
+          min-height: 0 !important;
+          background: rgba(9, 13, 22, 0.62) !important;
+        }
+        .hud-mobile-tilt {
+          display: inline-flex !important;
+        }
+        .hud-bottom {
+          bottom: 6px !important;
+          padding: 0 !important;
+        }
+        .speed-cluster {
+          padding: 4px 10px !important;
+          gap: 8px !important;
+          border-radius: 9px !important;
+          background: rgba(9, 13, 22, 0.62) !important;
+        }
+        .rpm-arc-wrap {
+          width: 28px !important;
+          height: 28px !important;
+        }
+        .gear-badge-big {
+          position: static !important;
+          transform: none !important;
+          font-size: 16px !important;
+        }
+        .speed-number {
+          font-size: 22px !important;
+          line-height: 1 !important;
+        }
+        .speed-unit {
+          font-size: 9px !important;
+        }
+        .gauges-col {
+          width: 68px !important;
+          gap: 2px !important;
+        }
+        .gauge-label-row {
+          font-size: 8.5px !important;
+        }
+        .gauge-bar {
+          height: 4px !important;
+        }
+        #touch-controls.visible {
+          padding: 0 10px 8px 10px !important;
+          bottom: 0 !important;
+        }
+        .touch-btn {
+          width: 56px !important;
+          height: 52px !important;
+          font-size: 11px !important;
+        }
+      }
       .goat-mist-layer {
         position: absolute;
         inset: -30%;
@@ -3247,6 +3788,67 @@
       </div>
     </div>
 
+    <!-- STAGE 2: Full-Screen GOAT-Themed Login & "TAP TO BEGIN" Screen -->
+    <div id="auth-screen" class="hidden" aria-label="ASPHALT SQUAD RACES Login">
+      <div class="auth-speedlines"></div>
+      <div class="auth-mist"></div>
+      <div class="auth-embers" aria-hidden="true">
+        <span class="auth-ember" style="left:12%;animation-duration:7s;animation-delay:0s;"></span>
+        <span class="auth-ember" style="left:28%;animation-duration:9s;animation-delay:1.5s;background:#f8fafc;"></span>
+        <span class="auth-ember" style="left:46%;animation-duration:6.5s;animation-delay:0.8s;"></span>
+        <span class="auth-ember" style="left:64%;animation-duration:8.5s;animation-delay:2.1s;background:#f8fafc;"></span>
+        <span class="auth-ember" style="left:79%;animation-duration:7.5s;animation-delay:0.4s;"></span>
+        <span class="auth-ember" style="left:90%;animation-duration:10s;animation-delay:1.1s;"></span>
+      </div>
+      <!-- Large subtle battle-worn horned-goat silhouette crest / watermark -->
+      <svg class="auth-goat-watermark" viewBox="0 0 120 120" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+        <path d="M46 34 C38 14, 16 8, 8 22 C18 22, 30 28, 36 42 Z" fill="#f8fafc"/>
+        <path d="M74 34 C82 14, 104 8, 112 22 C102 22, 90 28, 84 42 Z" fill="#f8fafc"/>
+        <path d="M36 42 L20 50 L32 60 L38 78 L50 94 L60 112 L70 94 L82 78 L88 60 L100 50 L84 42 L72 34 L60 39 L48 34 Z" fill="#090c12" stroke="#fde68a" stroke-width="2.2" stroke-linejoin="round"/>
+        <polygon points="44,58 55,61 48,66" fill="#fbbf24"/>
+        <polygon points="76,58 65,61 72,66" fill="#fbbf24"/>
+      </svg>
+
+      <div class="auth-hero">
+        <div class="auth-prod-badge">A GOAT GAMING PRODUCTION</div>
+        <h1 class="auth-game-title">ASPHALT SQUAD RACES</h1>
+      </div>
+
+      <div class="auth-bottom-area">
+        <!-- State A: Signed Out -->
+        <div id="auth-state-signedout" class="auth-login-row">
+          <button type="button" class="auth-btn-google" id="btn-google-signin">
+            <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.8-.1-1.6-.2-2.4H12v4.5h6.5c-.3 1.5-1.1 2.7-2.4 3.6v3h3.9c2.3-2.1 3.5-5.2 3.5-8.7z"/><path fill="#34A853" d="M12 24c3.2 0 6-1.1 8-2.9l-3.9-3c-1.1.7-2.5 1.2-4.1 1.2-3.2 0-5.8-2.1-6.8-5H1.2v3.1C3.2 21.4 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.3c-.2-.7-.4-1.5-.4-2.3s.1-1.6.4-2.3V6.6H1.2C.4 8.2 0 10.1 0 12s.4 3.8 1.2 5.4l4-3.1z"/><path fill="#EA4335" d="M12 4.8c1.8 0 3.3.6 4.6 1.8l3.4-3.4C17.9 1.2 15.2 0 12 0 7.3 0 3.2 2.6 1.2 6.6l4 3.1c1-2.9 3.6-4.9 6.8-4.9z"/></svg>
+            Sign in with Google
+          </button>
+          <button type="button" class="auth-btn-guest" id="btn-play-guest">Play as Guest</button>
+        </div>
+
+        <!-- State B: Authenticated (Google OR Guest) -> Classic Free Fire "TAP TO BEGIN" -->
+        <div id="auth-state-ready" class="auth-ready-wrap hidden">
+          <button type="button" class="tap-to-begin-btn" id="btn-tap-to-begin">TAP TO BEGIN &rsaquo;</button>
+        </div>
+
+        <div class="auth-status-msg" id="auth-status-msg"></div>
+
+        <div class="auth-footer-bar">
+          <div>
+            <div class="auth-account-pill hidden" id="auth-account-pill">
+              <img class="auth-avatar" id="auth-user-avatar" src="" alt="" style="display:none;" />
+              <svg id="auth-guest-icon" width="20" height="20" viewBox="0 0 120 120" fill="none" aria-hidden="true">
+                <path d="M46 34 C38 14, 16 8, 8 22 C18 22, 30 28, 36 42 Z" fill="#e2e8f0"/>
+                <path d="M74 34 C82 14, 104 8, 112 22 C102 22, 90 28, 84 42 Z" fill="#e2e8f0"/>
+                <path d="M36 42 L20 50 L32 60 L38 78 L50 94 L60 112 L70 94 L82 78 L88 60 L100 50 L84 42 L72 34 L60 39 L48 34 Z" fill="#0f172a" stroke="#fde68a" stroke-width="4"/>
+              </svg>
+              <span id="auth-user-name">Guest</span>
+              <button type="button" class="auth-logout-btn" id="btn-google-signout">Log Out</button>
+            </div>
+          </div>
+          <span>v1.0 &middot; GOAT GAMING &middot; Server: India</span>
+        </div>
+      </div>
+    </div>
+
     <canvas id="game-canvas"></canvas>
     <div id="crash-vignette"></div>
     <div id="visor-crack-overlay" aria-hidden="true">
@@ -3312,11 +3914,13 @@
         </div>
 
         <div class="hud-actions">
-          <button type="button" class="btn-hud horn-btn" id="btn-horn" title="Sound Horn to clear lane (H)">Horn (H)</button>
-          <button type="button" class="btn-hud" id="btn-cam-toggle" title="Switch 3rd-Person / 1st-Person Camera (C)">Cam: 3rd (C)</button>
-          <button type="button" class="btn-hud" id="btn-touch-toggle" title="Toggle on-screen touch controls">Touch UI</button>
-          <button type="button" class="btn-hud" id="btn-sound-toggle" title="Toggle engine and effect audio">Sound On</button>
-          <button type="button" class="btn-hud pause-btn" id="btn-pause" title="Pause Race (Esc)">Pause</button>
+          <button type="button" class="btn-hud horn-btn" id="btn-horn" title="Sound Horn">HORN</button>
+          <button type="button" class="btn-hud" id="btn-cam-toggle" title="Switch Camera">CAM</button>
+          <button type="button" class="btn-hud hud-mobile-tilt" id="btn-tilt-quick" title="Toggle Tilt / Touch Steering">TILT</button>
+          <button type="button" class="btn-hud" id="btn-fullscreen-toggle" title="Toggle Full Screen">FULL</button>
+          <button type="button" class="btn-hud" id="btn-touch-toggle" title="Toggle on-screen touch controls">Touch</button>
+          <button type="button" class="btn-hud" id="btn-sound-toggle" title="Toggle audio">SFX</button>
+          <button type="button" class="btn-hud pause-btn" id="btn-pause" title="Pause Race">PAUSE</button>
         </div>
       </div>
 
@@ -3421,6 +4025,7 @@
         </div>
         <div class="profile-meta">
           <div class="name-row">
+            <img class="lobby-profile-avatar hidden" id="lobby-profile-avatar" src="" alt="" />
             <span class="player-name" id="lobby-player-name">STRIKER_01</span>
             <input type="text" class="name-edit-input hidden" id="lobby-name-input" maxlength="14" aria-label="Player Name" />
             <button type="button" class="btn-mini" id="btn-edit-name">Edit</button>
@@ -3514,6 +4119,13 @@
             </div>
           </div>
           <span class="nav-badge" id="ranked-nav-badge">Season</span>
+        </button>
+        <button type="button" class="lobby-nav-btn" id="btn-open-leaderboard">
+          <div>
+            <div class="lobby-nav-title">LEADERBOARD</div>
+            <div class="lobby-nav-sub">Top 10 Global RP</div>
+          </div>
+          <span class="nav-badge">TOP 10</span>
         </button>
         <div class="lobby-orbit-hint">Drag 3D bike to inspect</div>
       </div>
@@ -3943,12 +4555,12 @@
 
           <div class="setting-row">
             <div>
-              <div class="setting-label">Graphics Quality</div>
-              <div class="setting-sub">Shadows, bloom halos &amp; mist</div>
+              <div class="setting-label">Graphics Mode</div>
+              <div class="setting-sub">Smooth 60 FPS for phones or High detail</div>
             </div>
             <div class="segmented-toggle" id="setting-graphics-toggle">
+              <button type="button" class="seg-btn" data-val="smooth">SMOOTH</button>
               <button type="button" class="seg-btn active" data-val="high">HIGH</button>
-              <button type="button" class="seg-btn" data-val="medium">MEDIUM</button>
             </div>
           </div>
 
@@ -3979,6 +4591,7 @@
           <button type="button" class="btn-primary" id="btn-resume-race">RESUME RACE</button>
           <button type="button" class="btn-secondary" id="btn-restart-paused">Restart Race</button>
           <button type="button" class="btn-danger" id="btn-exit-lobby">Exit to Lobby</button>
+          <button type="button" class="btn-danger hidden" id="btn-settings-logout">Log Out / Switch Account</button>
         </div>
       </div>
     </div>
@@ -4092,6 +4705,22 @@
       <div class="glass-targets" id="glass-targets-list"></div>
       <div class="tuner-actions">
         <button type="button" class="tuner-reset-btn" id="glass-reset-btn" style="flex:1;">Reset Glass</button>
+      </div>
+    </div>
+
+    <!-- Global Top 10 Leaderboard Modal (Firestore) -->
+    <div class="modal-backdrop hidden" id="leaderboard-modal">
+      <div class="modal-card" style="max-width:480px;gap:12px;">
+        <div class="modal-header-row">
+          <div>
+            <div class="modal-kicker">GLOBAL RANKINGS &middot; FIRESTORE</div>
+            <h2 class="modal-title" style="color:#38bdf8;">Top 10 Leaderboard</h2>
+          </div>
+          <button type="button" class="btn-secondary" id="btn-close-leaderboard" style="padding:7px 14px;">Close</button>
+        </div>
+        <div class="lb-list" id="leaderboard-list">
+          <div class="upgrade-lvl" style="text-align:center;padding:18px;">Loading rankings...</div>
+        </div>
       </div>
     </div>
 

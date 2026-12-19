@@ -5,6 +5,9 @@ import { buildLobbyStandingRacer, buildSportsBike, loadSuperbikeTemplate, type B
 import { DEFAULT_SEATED_POSE, disposeObject3D, instantiateRacerFromTemplate, loadRacerTemplate, type RacerGlbRig, type RiderPoseParams } from './racer.ts';
 import { createMultiPartTrafficVehicle, tryLoadOptionalTrafficModel } from './trafficModels.ts';
 import { buildInviteUrl, generateRoomCode, makeLocalPlayerId, normalizeRoomCode, RoomSyncSession, type RoomState } from './roomSync.ts';
+import { getRedirectResult, onAuthStateChanged, signInWithPopup, signInWithRedirect, signOut, type User } from 'firebase/auth';
+import { auth, googleProvider } from '../firebase.ts';
+import { fetchTopLeaderboard, loadAndMergeCloudProfile, saveCloudProfile } from './cloudSave.ts';
 
 let initialized = false;
 
@@ -16,13 +19,22 @@ export function initAsphaltSquadRaces(): () => void {
   const winSig = { signal: cleanupCtrl.signal };
   let disposed = false;
 
-  // ===== GOAT GAMING — Ghostly Studio Splash Preloader Controller (THREE.DefaultLoadingManager) =====
+  // ===== 3-STAGE LAUNCH FLOW: splash -> auth -> lobby -> race =====
+  let appStage: 'splash' | 'auth' | 'lobby' | 'race' = 'splash';
+  let assetsReady = false;
+  let initialAuthResolved = false;
+  let splashDismissed = false;
+  let guestModeSelected = false;
+  try {
+    guestModeSelected = sessionStorage.getItem('asr_guest_mode') === '1';
+  } catch {}
+
+  const elAuthScreen = document.getElementById('auth-screen');
   const elGoatSplash = document.getElementById('goat-splash');
   const elGoatFill = document.getElementById('goat-progress-fill');
   const elGoatPct = document.getElementById('goat-progress-pct');
   const elGoatStatus = document.getElementById('goat-status-text');
   const splashStartMs = performance.now();
-  let splashDismissed = false;
   let splashMaxPct = 8;
 
   const setSplashProgress = (pct: number, status?: string) => {
@@ -32,19 +44,37 @@ export function initAsphaltSquadRaces(): () => void {
     if (status && elGoatStatus) elGoatStatus.textContent = status;
   };
 
-  const dismissGoatSplash = () => {
-    if (splashDismissed || !elGoatSplash) return;
+  const revealAuthScreenIfReady = () => {
+    if (splashDismissed || !assetsReady || !initialAuthResolved) return;
     splashDismissed = true;
-    setSplashProgress(100, 'ENTERING GARAGE...');
+    setSplashProgress(100, 'READY...');
     const elapsed = performance.now() - splashStartMs;
-    const minWait = Math.max(0, 4500 - elapsed); // Hold ~4.5s so the ghostly GOAT GAMING intro shines cleanly
+    const minWait = Math.max(0, 4200 - elapsed); // Hold ~3.5–4.2s so the ghostly GOAT GAMING intro shines cleanly
     window.setTimeout(() => {
       if (disposed) return;
-      elGoatSplash.classList.add('dissolve');
-      window.setTimeout(() => {
-        elGoatSplash.classList.add('gone');
-      }, 1250);
+      appStage = 'auth';
+      // Always reveal Stage 2 (auth) — NEVER skip straight to Lobby!
+      if (elAuthScreen) elAuthScreen.classList.remove('hidden');
+      const elLob = document.getElementById('lobby-overlay');
+      if (elLob) elLob.classList.add('hidden');
+      if (elGoatSplash) {
+        elGoatSplash.classList.add('dissolve');
+        window.setTimeout(() => {
+          elGoatSplash.classList.add('gone');
+        }, 1250);
+      }
     }, minWait);
+  };
+
+  const markAssetsReady = () => {
+    assetsReady = true;
+    revealAuthScreenIfReady();
+  };
+
+  const markAuthResolved = () => {
+    if (initialAuthResolved) return;
+    initialAuthResolved = true;
+    revealAuthScreenIfReady();
   };
 
   THREE.DefaultLoadingManager.onStart = (_url, loaded, total) => {
@@ -56,14 +86,15 @@ export function initAsphaltSquadRaces(): () => void {
     setSplashProgress(pct, `LOADING ${shortName}...`);
   };
   THREE.DefaultLoadingManager.onLoad = () => {
-    dismissGoatSplash();
+    markAssetsReady();
   };
   THREE.DefaultLoadingManager.onError = () => {
-    // Never hang splash if an optional texture or model fails
     setSplashProgress(Math.min(95, splashMaxPct + 8));
   };
-  // Safe fallback timeout so splash NEVER hangs regardless of network speed
-  window.setTimeout(dismissGoatSplash, 7500);
+  // Quick ~2s auth-check fallback so offline players never hang on splash
+  window.setTimeout(markAuthResolved, 2000);
+  // Safe asset fallback timeout so splash NEVER hangs regardless of network speed
+  window.setTimeout(markAssetsReady, 7500);
   setSplashProgress(12, 'INITIALIZING 3D ENGINE...');
 // =========================================================================
 // 1. CONSTANTS & GAME CONFIG
@@ -3662,6 +3693,11 @@ function countReadyRankRewards(): number {
 }
 
 function loadPlayerData() {
+  const isMobileOrTouch =
+    window.innerWidth <= 960 ||
+    (typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches) ||
+    'ontouchstart' in window;
+  const defaultGraphicsMode = isMobileOrTouch ? 'smooth' : 'high';
   const fallback = {
     playerName: 'STRIKER_01',
     playerId: '0000001',
@@ -3677,7 +3713,7 @@ function loadPlayerData() {
     equippedSkin: 'kawasaki_green',
     ownedSuits: ['street_pro'],
     equippedSuit: 'street_pro',
-    stats: { totalPlaySeconds: 0, totalWins: 0, totalRaces: 0 },
+    stats: { totalPlaySeconds: 0, totalWins: 0, totalRaces: 0, bestNearMissScore: 0 },
     claimedEvents: [],
     claimedRankRewards: [] as string[],
     selectedMode: 'ranked',
@@ -3686,7 +3722,7 @@ function loadPlayerData() {
     settings: {
       volume: 80,
       engineSfx: true,
-      graphics: 'high',
+      graphics: defaultGraphicsMode,
       sensitivity: 100,
       steerMode: 'buttons',
     },
@@ -3724,6 +3760,7 @@ function loadPlayerData() {
         totalPlaySeconds: Math.max(0, Number(parsed.stats && parsed.stats.totalPlaySeconds) || 0),
         totalWins: Math.max(0, Number(parsed.stats && parsed.stats.totalWins) || 0),
         totalRaces: Math.max(0, Number(parsed.stats && parsed.stats.totalRaces) || 0),
+        bestNearMissScore: Math.max(0, Number(parsed.stats && parsed.stats.bestNearMissScore) || 0),
       },
       claimedEvents: Array.isArray(parsed.claimedEvents) ? parsed.claimedEvents : [],
       claimedRankRewards: Array.isArray(parsed.claimedRankRewards) ? parsed.claimedRankRewards : [],
@@ -3733,7 +3770,7 @@ function loadPlayerData() {
       settings: {
         volume: THREE.MathUtils.clamp(rawSet.volume !== undefined ? Number(rawSet.volume) : 80, 0, 100),
         engineSfx: rawSet.engineSfx !== false,
-        graphics: rawSet.graphics === 'medium' ? 'medium' : 'high',
+        graphics: rawSet.graphics === 'smooth' || rawSet.graphics === 'medium' ? 'smooth' : (rawSet.graphics === 'high' ? 'high' : defaultGraphicsMode),
         sensitivity: THREE.MathUtils.clamp(rawSet.sensitivity !== undefined ? Number(rawSet.sensitivity) : 100, 50, 180),
         steerMode: rawSet.steerMode === 'tilt' ? 'tilt' : 'buttons',
       },
@@ -3803,7 +3840,15 @@ function applyGraphicsQuality() {
     const m = bloomHaloMaterials[i];
     m.opacity = (m.userData.baseOpacity || 0.5) * haloMult;
   }
-  renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, isHigh ? 1.5 : 1.2));
+  // Smooth Mode (default on mobile): pixelRatio = 1, ~70% fewer rain lines, ~40% fewer instanced trees
+  renderer.setPixelRatio(isSoftwareGl ? 1 : (isHigh ? Math.min(window.devicePixelRatio || 1, 1.5) : 1));
+  const activeRainCount = isHigh ? RAIN_COUNT : Math.floor(RAIN_COUNT * 0.3);
+  rainGeo.setDrawRange(0, activeRainCount * 2);
+  const activeTreeCount = isHigh ? 80 : 48;
+  for (let c = 0; c < mountainChunks.length; c++) {
+    if (mountainChunks[c].trunks) mountainChunks[c].trunks.count = activeTreeCount;
+    if (mountainChunks[c].crowns) mountainChunks[c].crowns.count = activeTreeCount;
+  }
 }
 
 function setPlayerHeadlightIntensity(mainIntensity: number, fillIntensity: number) {
@@ -4171,6 +4216,8 @@ const elTouchToggle = document.getElementById('btn-touch-toggle')!;
 const elSoundToggle = document.getElementById('btn-sound-toggle')!;
 const elLobbySound = document.getElementById('btn-lobby-sound')!;
 const elLobbyOverlay = document.getElementById('lobby-overlay')!;
+// Hide Lobby initially so Stage 1 (splash) -> Stage 2 (auth) ALWAYS precedes Stage 3 (lobby)!
+elLobbyOverlay.classList.add('hidden');
 const elFinishModal = document.getElementById('finish-modal')!;
 const elStoreModal = document.getElementById('store-modal')!;
 const elVaultModal = document.getElementById('vault-modal')!;
@@ -4215,10 +4262,47 @@ syncTouchVisibility();
 
 function toggleCameraMode() {
   game.cameraMode = game.cameraMode === 'chase' ? 'cockpit' : 'chase';
-  elCamToggle.textContent = game.cameraMode === 'cockpit' ? 'Cam: 1st (C)' : 'Cam: 3rd (C)';
+  elCamToggle.textContent = game.cameraMode === 'cockpit' ? '1ST' : 'CAM';
   elCamToggle.classList.toggle('active', game.cameraMode === 'cockpit');
 }
 elCamToggle.addEventListener('click', toggleCameraMode);
+
+// Full Screen + Landscape Orientation Lock Toggle for Mobile Phones
+const elFullscreenBtn = document.getElementById('btn-fullscreen-toggle');
+if (elFullscreenBtn) {
+  elFullscreenBtn.addEventListener('click', () => {
+    try {
+      if (!document.fullscreenElement) {
+        const req = document.documentElement.requestFullscreen?.();
+        if (req && typeof req.then === 'function') {
+          req.then(() => {
+            const orient = (screen as unknown as { orientation?: { lock?: (m: string) => Promise<void> } }).orientation;
+            orient?.lock?.('landscape').catch(() => {});
+          }).catch(() => {});
+        }
+        elFullscreenBtn.textContent = 'EXIT';
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+        elFullscreenBtn.textContent = 'FULL';
+      }
+    } catch {}
+  });
+}
+
+// Quick Tilt / Touch steering toggle right on compact mobile HUD
+const elTiltQuickBtn = document.getElementById('btn-tilt-quick');
+if (elTiltQuickBtn) {
+  elTiltQuickBtn.addEventListener('click', () => {
+    steerMode = steerMode === 'tilt' ? 'buttons' : 'tilt';
+    (playerData.settings as any).steerMode = steerMode;
+    if (steerMode === 'tilt') enableTiltListener();
+    savePlayerData();
+    syncSettingsUI();
+    syncTouchVisibility();
+    elTiltQuickBtn.textContent = steerMode === 'tilt' ? 'TILT' : 'KEYS';
+    elTiltQuickBtn.classList.toggle('active', steerMode === 'tilt');
+  });
+}
 
 elTouchToggle.addEventListener('click', () => {
   touchControlsVisible = !touchControlsVisible;
@@ -4303,7 +4387,8 @@ function syncSettingsUI() {
     b.classList.toggle('active', (b.getAttribute('data-val') === 'on') === playerData.settings.engineSfx);
   });
   elSetGfxBtns.forEach((b) => {
-    b.classList.toggle('active', b.getAttribute('data-val') === playerData.settings.graphics);
+    const val = b.getAttribute('data-val');
+    b.classList.toggle('active', val === playerData.settings.graphics || (val === 'smooth' && playerData.settings.graphics === 'medium'));
   });
   elSetSteerModeBtns.forEach((b) => {
     b.classList.toggle('active', b.getAttribute('data-val') === steerMode);
@@ -4360,7 +4445,7 @@ elSetEngineBtns.forEach((b) => {
 });
 elSetGfxBtns.forEach((b) => {
   b.addEventListener('click', () => {
-    playerData.settings.graphics = b.getAttribute('data-val') === 'medium' ? 'medium' : 'high';
+    playerData.settings.graphics = b.getAttribute('data-val') === 'smooth' ? 'smooth' : 'high';
     applyMapPreset(game.activeWeather, game.activeBiome);
     syncSettingsUI();
     savePlayerData();
@@ -4368,6 +4453,7 @@ elSetGfxBtns.forEach((b) => {
 });
 
 // Pause / Resume / Lobby Settings / Exit Confirmation
+const elBtnSettingsLogout = document.getElementById('btn-settings-logout');
 function setPauseModalMode(fromLobby: boolean) {
   settingsOpenedFromLobby = fromLobby;
   if (fromLobby) {
@@ -4376,12 +4462,14 @@ function setPauseModalMode(fromLobby: boolean) {
     elBtnResumeRace.textContent = 'DONE';
     elBtnRestartPaused.classList.add('hidden');
     elBtnExitLobby.classList.add('hidden');
+    elBtnSettingsLogout?.classList.remove('hidden');
   } else {
     elPauseKicker.textContent = 'ASPHALT SQUAD RACES · PAUSED';
     elPauseTitle.textContent = 'Race Paused';
     elBtnResumeRace.textContent = 'RESUME RACE';
     elBtnRestartPaused.classList.remove('hidden');
     elBtnExitLobby.classList.remove('hidden');
+    elBtnSettingsLogout?.classList.add('hidden');
   }
 }
 function pauseRace() {
@@ -4726,9 +4814,11 @@ function showRoomToast(text: string): void {
 function getLocalRoomProfile() {
   const skin = BIKE_SKINS.find((s) => s.id === playerData.equippedSkin) || BIKE_SKINS[0];
   return {
-    id: localRoomPlayerId,
+    id: currentFirebaseUser ? currentFirebaseUser.uid : localRoomPlayerId,
     name: playerData.playerName,
+    photoURL: currentFirebaseUser?.photoURL ?? null,
     swatch: skin.swatch,
+    bike: playerData.equippedSkin || 'kawasaki_green',
   };
 }
 
@@ -4945,6 +5035,7 @@ document.getElementById('btn-create-room-lobby')!.addEventListener('click', () =
     biome: roomDraftBiome,
     weather: roomDraftWeather,
     laps: roomDraftLaps,
+    targetDistance: ROOM_LAP_DISTANCE * roomDraftLaps,
     autoFillBots: true,
   });
   showRoomToast(`Room ${newCode} Created!`);
@@ -5052,6 +5143,221 @@ const countdownTickerId = window.setInterval(() => {
   }
 }, 1000);
 
+// ===== STAGE 7: FREE FIRE-STYLE AUTH SCREEN, GOOGLE AUTH, CLOUD SAVE & LEADERBOARD =====
+let currentFirebaseUser: User | null = null;
+const elAuthStateSignedOut = document.getElementById('auth-state-signedout');
+const elAuthStateReady = document.getElementById('auth-state-ready');
+const elAuthStatusMsg = document.getElementById('auth-status-msg');
+const elAuthAccountPill = document.getElementById('auth-account-pill');
+const elBtnTapToBegin = document.getElementById('btn-tap-to-begin');
+const elBtnGoogleSignIn = document.getElementById('btn-google-signin');
+const elBtnPlayGuest = document.getElementById('btn-play-guest');
+const elBtnGoogleSignOut = document.getElementById('btn-google-signout');
+const elAuthAvatar = document.getElementById('auth-user-avatar') as HTMLImageElement | null;
+const elAuthGuestIcon = document.getElementById('auth-guest-icon');
+const elAuthName = document.getElementById('auth-user-name');
+const elLobbyProfileAvatar = document.getElementById('lobby-profile-avatar') as HTMLImageElement | null;
+const elLbModal = document.getElementById('leaderboard-modal');
+const elLbList = document.getElementById('leaderboard-list');
+
+function getLocalMergePayload() {
+  return {
+    playerName: playerData.playerName,
+    coins: playerData.coins,
+    rankPoints: playerData.rankPoints || 0,
+    level: playerData.level,
+    equippedSkin: playerData.equippedSkin,
+    ownedSkins: playerData.ownedSkins,
+    wins: playerData.stats.totalWins,
+    totalRaces: playerData.stats.totalRaces,
+    bestNearMissScore: playerData.stats.bestNearMissScore || 0,
+  };
+}
+
+function syncCloudIfSignedIn() {
+  if (!currentFirebaseUser) return;
+  saveCloudProfile(
+    currentFirebaseUser.uid,
+    currentFirebaseUser.displayName || playerData.playerName,
+    currentFirebaseUser.photoURL,
+    getLocalMergePayload()
+  ).catch(() => {});
+}
+
+function syncAuthUI(user: User | null) {
+  const isAuthenticated = Boolean(user) || guestModeSelected;
+  // Never show "Sign in with Google" and "TAP TO BEGIN / Log Out" at the same time!
+  elAuthStateSignedOut?.classList.toggle('hidden', isAuthenticated);
+  elAuthStateReady?.classList.toggle('hidden', !isAuthenticated);
+  elAuthAccountPill?.classList.toggle('hidden', !isAuthenticated);
+
+  if (user) {
+    const display = user.displayName || playerData.playerName || 'Racer';
+    if (elAuthName) elAuthName.textContent = display;
+    if (elAuthAvatar) {
+      elAuthAvatar.src = user.photoURL || '';
+      elAuthAvatar.style.display = user.photoURL ? 'block' : 'none';
+    }
+    if (elAuthGuestIcon) elAuthGuestIcon.style.display = user.photoURL ? 'none' : 'block';
+    if (elLobbyProfileAvatar) {
+      elLobbyProfileAvatar.src = user.photoURL || '';
+      elLobbyProfileAvatar.classList.toggle('hidden', !user.photoURL);
+    }
+  } else if (guestModeSelected) {
+    if (elAuthName) elAuthName.textContent = 'Guest';
+    if (elAuthAvatar) elAuthAvatar.style.display = 'none';
+    if (elAuthGuestIcon) elAuthGuestIcon.style.display = 'block';
+    if (elLobbyProfileAvatar) elLobbyProfileAvatar.classList.add('hidden');
+  } else {
+    if (elLobbyProfileAvatar) elLobbyProfileAvatar.classList.add('hidden');
+  }
+}
+
+function enterLobbyFromAuth() {
+  appStage = 'lobby';
+  elAuthScreen?.classList.add('hidden');
+  elLobbyOverlay.classList.remove('hidden');
+  syncProfileUI();
+}
+
+async function performLogOut() {
+  try {
+    sessionStorage.removeItem('asr_guest_mode');
+  } catch {}
+  guestModeSelected = false;
+  elPauseModal.classList.add('hidden');
+  settingsOpenedFromLobby = false;
+  try {
+    if (auth.currentUser) await signOut(auth);
+  } catch {}
+  currentFirebaseUser = null;
+  if (elAuthStatusMsg) elAuthStatusMsg.textContent = '';
+  syncAuthUI(null);
+  appStage = 'auth';
+  elLobbyOverlay.classList.add('hidden');
+  elAuthScreen?.classList.remove('hidden');
+  showRoomToast('Logged out — choose Google or Guest');
+}
+
+async function handleGoogleSignIn() {
+  if (elAuthStatusMsg) elAuthStatusMsg.textContent = 'Connecting to Google…';
+  try {
+    const prefersRedirect = window.innerWidth <= 960 || /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+    if (prefersRedirect) {
+      await signInWithRedirect(auth, googleProvider);
+      return;
+    }
+    await signInWithPopup(auth, googleProvider);
+    if (elAuthStatusMsg) elAuthStatusMsg.textContent = '';
+  } catch (err: unknown) {
+    const code = (err as { code?: string })?.code || '';
+    if (code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+      if (elAuthStatusMsg) elAuthStatusMsg.textContent = 'Redirecting to Google Sign-In…';
+      signInWithRedirect(auth, googleProvider).catch(() => {
+        if (elAuthStatusMsg) elAuthStatusMsg.textContent = 'Google Sign-In unavailable offline — use Play as Guest.';
+      });
+    } else if (code === 'auth/popup-closed-by-user') {
+      if (elAuthStatusMsg) elAuthStatusMsg.textContent = 'Sign-in cancelled. Try again or Play as Guest.';
+    } else {
+      if (elAuthStatusMsg) elAuthStatusMsg.textContent = 'Google Sign-In unavailable — continuing as Guest works offline.';
+    }
+  }
+}
+
+elBtnGoogleSignIn?.addEventListener('click', () => {
+  handleGoogleSignIn().catch(() => {});
+});
+elBtnPlayGuest?.addEventListener('click', () => {
+  guestModeSelected = true;
+  try {
+    sessionStorage.setItem('asr_guest_mode', '1');
+  } catch {}
+  if (elAuthStatusMsg) elAuthStatusMsg.textContent = '';
+  syncAuthUI(null);
+});
+elBtnTapToBegin?.addEventListener('click', () => {
+  enterLobbyFromAuth();
+});
+elBtnGoogleSignOut?.addEventListener('click', () => {
+  performLogOut().catch(() => {});
+});
+elBtnSettingsLogout?.addEventListener('click', () => {
+  performLogOut().catch(() => {});
+});
+
+getRedirectResult(auth).catch(() => {});
+
+const authUnsub = onAuthStateChanged(auth, async (user) => {
+  currentFirebaseUser = user;
+  if (user) {
+    guestModeSelected = false;
+    try { sessionStorage.removeItem('asr_guest_mode'); } catch {}
+    if (elAuthStatusMsg) elAuthStatusMsg.textContent = '';
+  }
+  syncAuthUI(user);
+  markAuthResolved();
+  if (!user) return;
+  if (user.displayName) {
+    playerData.playerName = user.displayName.slice(0, 14);
+  }
+  const merged = await loadAndMergeCloudProfile(
+    user.uid,
+    user.displayName || playerData.playerName,
+    user.photoURL,
+    getLocalMergePayload()
+  );
+  if (merged) {
+    playerData.coins = merged.gold;
+    playerData.rankPoints = merged.rp;
+    playerData.level = merged.level;
+    playerData.ownedSkins = Array.from(new Set([...playerData.ownedSkins, ...merged.unlockedBikes]));
+    playerData.stats.totalWins = merged.wins;
+    playerData.stats.totalRaces = merged.totalRaces;
+    playerData.stats.bestNearMissScore = merged.bestNearMissScore;
+    savePlayerData();
+    syncProfileUI();
+    showRoomToast(`Cloud Save Synced — ${user.displayName || 'Racer'}`);
+  }
+});
+
+// Top 10 Global Leaderboard Modal (Firestore ordered by RP descending)
+async function renderLeaderboardModal() {
+  if (!elLbList) return;
+  elLbList.innerHTML = '<div class="upgrade-lvl" style="text-align:center;padding:18px;">Loading rankings...</div>';
+  const rows = await fetchTopLeaderboard(10);
+  if (rows.length === 0) {
+    elLbList.innerHTML = '<div class="upgrade-lvl" style="text-align:center;padding:18px;">No cloud rankings yet — sign in with Google &amp; play Ranked!</div>';
+    return;
+  }
+  elLbList.innerHTML = '';
+  rows.forEach((p, idx) => {
+    const row = document.createElement('div');
+    const cls = idx === 0 ? ' top-1' : (idx === 1 ? ' top-2' : (idx === 2 ? ' top-3' : ''));
+    row.className = `lb-row${cls}`;
+    const avatarHtml = p.photoURL
+      ? `<img class="auth-avatar" src="${p.photoURL}" alt="" />`
+      : '';
+    row.innerHTML = `
+      <div class="lb-pos">${idx + 1}</div>
+      ${avatarHtml}
+      <div class="lb-meta">
+        <div class="lb-name">${p.displayName}</div>
+        <div class="lb-sub">LVL ${p.level} · ${p.wins} Wins · ${p.totalRaces} Races</div>
+      </div>
+      <div class="lb-rp">${p.rp.toLocaleString()} RP</div>
+    `;
+    elLbList.appendChild(row);
+  });
+}
+
+document.getElementById('btn-open-leaderboard')?.addEventListener('click', () => {
+  elLbModal?.classList.remove('hidden');
+  renderLeaderboardModal().catch(() => {});
+});
+document.getElementById('btn-close-leaderboard')?.addEventListener('click', () => {
+  elLbModal?.classList.add('hidden');
+});
+
 // Free Fire-Style Ranked Season Progression Modal (7-Tier Ladder & Claimable Rewards)
 const elRankedModal = document.getElementById('ranked-modal')!;
 
@@ -5115,6 +5421,7 @@ function renderRankedModal() {
         playerData.claimedRankRewards.push(tier.id);
         tier.claim(playerData);
         savePlayerData();
+        syncCloudIfSignedIn();
         applyCustomizationToPlayerBike();
         syncProfileUI();
         renderRankedModal();
@@ -5230,6 +5537,7 @@ function renderStore() {
         else { playerData.equippedSuit = id; previewSuitId = id; }
       }
       savePlayerData();
+      syncCloudIfSignedIn();
       applyCustomizationToPlayerBike(previewSkinId, previewSuitId);
       renderStore();
     });
@@ -5481,6 +5789,8 @@ document.getElementById('btn-claim-levelup')!.addEventListener('click', () => {
 
 function returnToLobby() {
   game.phase = 'lobby';
+  appStage = 'lobby';
+  elAuthScreen?.classList.add('hidden');
   game.paused = false;
   game.curveStrength = 0;
   game.pitchAngle = 0;
@@ -5625,6 +5935,8 @@ function resetTraffic() {
 
 function startOrRestartRace(opts?: any) {
   audio.init();
+  appStage = 'race';
+  elAuthScreen?.classList.add('hidden');
   const isExplicit = opts && typeof opts === 'object' && opts.mode;
   if (isExplicit) {
     game.activeMode = opts.mode;
@@ -5775,6 +6087,7 @@ function modalsClosed() {
     elEventsModal.classList.contains('hidden') &&
     elRoomModal.classList.contains('hidden') &&
     elRankedModal.classList.contains('hidden') &&
+    (!elLbModal || elLbModal.classList.contains('hidden')) &&
     elGarageModal.classList.contains('hidden') &&
     elLevelUpModal.classList.contains('hidden') &&
     elPauseModal.classList.contains('hidden')
@@ -5806,6 +6119,8 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     } else if (!elRankedModal.classList.contains('hidden')) {
       elRankedModal.classList.add('hidden');
       syncProfileUI();
+    } else if (elLbModal && !elLbModal.classList.contains('hidden')) {
+      elLbModal.classList.add('hidden');
     } else if (game.paused) {
       resumeRace();
     } else if (game.phase === 'racing' || game.phase === 'countdown') {
@@ -5824,7 +6139,7 @@ window.addEventListener('keydown', (e: KeyboardEvent) => {
     e.preventDefault();
     if (game.phase === 'lobby' && modalsClosed()) startOrRestartRace();
   }
-  if (k === 'Enter' && game.phase !== 'racing' && game.phase !== 'countdown' && modalsClosed()) {
+  if (k === 'Enter' && appStage === 'lobby' && game.phase !== 'racing' && game.phase !== 'countdown' && modalsClosed()) {
     startOrRestartRace();
   }
 }, winSig);
@@ -6180,6 +6495,29 @@ function updateBots(dt: number) {
       }
     }
 
+    // Sync real remote multiplayer players (RTDB ~10 Hz telemetry with smooth lerp interpolation!)
+    if (game.activeMode === 'room') {
+      const remotes = roomSync.getRemotePlayers();
+      if (bIdx < remotes.length) {
+        const rp = remotes[bIdx];
+        b.name = rp.name;
+        b.distance = THREE.MathUtils.damp(b.distance, rp.progress, 9, dt);
+        b.x = THREE.MathUtils.damp(b.x, rp.laneX, 9, dt);
+        b.speed = rp.speed;
+        b.finished = rp.finished;
+        b.finishTime = rp.finishTime;
+      }
+      if (bIdx === 0) {
+        roomSync.pushTelemetry({
+          progress: game.distance,
+          laneX: game.playerX,
+          speed: game.speed,
+          finished: game.phase === 'finished',
+          finishTime: game.playerFinishTime,
+        });
+      }
+    }
+
     // Update 3D mesh relative to player camera (curved highway alignment)
     const relZ = game.distance - b.distance;
     const curveX = getRoadCurveOffset(relZ, game.curveStrength);
@@ -6253,8 +6591,11 @@ function updateSimulation(dt: number) {
   if (game.hornCooldown > 0) game.hornCooldown = Math.max(0, game.hornCooldown - dt);
 
   if (game.phase === 'lobby') {
-    if (!draggingLobby) game.lobbyAngle += dt * (storeOpen ? 0.25 : 0.42);
-    // In Lobby: strictly show ONLY standing racer beside bike (temporarily reveal seated rider ONLY while F9 tuner is open!)
+    const inAuthShowcase = appStage === 'splash' || appStage === 'auth';
+    if (!draggingLobby || inAuthShowcase) {
+      game.lobbyAngle += dt * (inAuthShowcase ? 0.24 : (storeOpen ? 0.25 : 0.42));
+    }
+    // In Lobby / Auth showcase: strictly show ONLY standing racer beside bike (temporarily reveal seated rider ONLY while F9 tuner is open!)
     const sideOffset = -0.34;
     const cosA = Math.cos(game.lobbyAngle);
     const sinA = Math.sin(game.lobbyAngle);
@@ -6278,18 +6619,20 @@ function updateSimulation(dt: number) {
     botRacers.forEach((b) => { b.bike.root.visible = false; });
     trafficPool.forEach((v) => { v.mesh.visible = false; });
 
-    const targetLobbyFov = storeOpen ? 44 : 48;
-    const targetCamX = storeOpen ? 0.95 : 1.15;
-    const targetCamY = storeOpen ? 1.48 : 1.62;
-    const targetCamZ = storeOpen ? 3.25 : 4.15;
-    const lookOffsetX = storeOpen ? 0.42 : 0.08;
+    // Dramatic low-angle showcase camera on Stage 2 (auth); crisp standard framing in Stage 3 (lobby)
+    const targetLobbyFov = inAuthShowcase ? 42 : (storeOpen ? 44 : 48);
+    const targetCamX = inAuthShowcase ? Math.sin(performance.now() * 0.00035) * 0.55 : (storeOpen ? 0.95 : 1.15);
+    const targetCamY = inAuthShowcase ? 1.12 : (storeOpen ? 1.48 : 1.62);
+    const targetCamZ = inAuthShowcase ? 3.35 : (storeOpen ? 3.25 : 4.15);
+    const lookOffsetX = inAuthShowcase ? 0.0 : (storeOpen ? 0.42 : 0.08);
+    const lookOffsetY = inAuthShowcase ? 0.92 : (storeOpen ? 0.96 : 0.95);
 
     camera.fov = THREE.MathUtils.damp(camera.fov, targetLobbyFov, 7, dt);
     camera.updateProjectionMatrix();
     camera.position.x = THREE.MathUtils.damp(camera.position.x, targetCamX, 6, dt);
     camera.position.y = THREE.MathUtils.damp(camera.position.y, targetCamY, 6, dt);
     camera.position.z = THREE.MathUtils.damp(camera.position.z, targetCamZ, 6, dt);
-    _vec3A.set(lookOffsetX, storeOpen ? 0.96 : 0.95, 0);
+    _vec3A.set(lookOffsetX, lookOffsetY, 0);
     camera.lookAt(_vec3A);
 
     drawSpeedLines(0, false);
@@ -7136,6 +7479,9 @@ function handleRaceFinish() {
 
   playerData.stats.totalRaces += 1;
   if (playerPos === 1) playerData.stats.totalWins += 1;
+  if (game.score > (playerData.stats.bestNearMissScore || 0)) {
+    playerData.stats.bestNearMissScore = game.score;
+  }
 
   // Position rewards + Near-Miss bonus (Ranked Mode also awards Rank Points)
   const posRewards: Record<number, { xp: number; coins: number; tokens: number; rp: number }> = {
@@ -7180,6 +7526,7 @@ function handleRaceFinish() {
   }
 
   savePlayerData();
+  syncCloudIfSignedIn();
   syncProfileUI();
 
   const modeLabel = game.activeMode === 'room' ? 'ROOM MATCH · 2 LAPS' : (game.activeMode === 'classic' ? 'CLASSIC' : 'RANKED');
@@ -7320,7 +7667,8 @@ return () => {
   window.clearInterval(countdownTickerId);
   cleanupCtrl.abort();
   try {
-    roomSync.leave();
+    authUnsub();
+    roomSync.destroy();
   } catch {}
   try {
     scene.traverse((obj) => {
