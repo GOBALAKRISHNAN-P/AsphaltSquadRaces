@@ -1,0 +1,6 @@
+{
+  "name": "Apex Highway 3000",
+  "description": "Single-file 3D highway motorcycle racing game inspired by Traffic Rider, built with Three.js.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
